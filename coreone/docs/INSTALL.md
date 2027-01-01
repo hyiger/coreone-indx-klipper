@@ -202,10 +202,11 @@ You can run the printer from any of these:
 
 - *The browser can't find `http://printer.local`:* wait another two minutes, and make sure the
   computer is on the same network. Android phones often can't open `.local` addresses. Use a
-  computer, or find the Raspberry Pi in your router's list of devices and type `http://` and its
-  number address.
-- *The router doesn't list it after five minutes:* the Wi-Fi name or password may be wrong. Write the
-  card again, or use a network cable.
+  computer, or find the Raspberry Pi in your router's list of devices and enter `http://`
+  followed by its IP address.
+- *The router doesn't list it after five minutes.* Check the Wi-Fi settings and try a network
+  cable first. **Writing the card again erases it.** Only do that for a fresh setup with nothing
+  to keep, or after backing up the card.
 - *Mainsail opens but can't connect to the printer:* check that the printer is on and that the USB
   cable is plugged in at both ends. Then press **FIRMWARE RESTART** in Mainsail. If that doesn't help,
   repeat step 3.
@@ -276,19 +277,22 @@ expect some noise.
 
 <img src="pictures/screen-parts.png" alt="Optional parts" width="380">
 
-Not every printer has a **tool offset sensor** or a **filter fan**. The printer looks for both. Press
-**Enable sensor** or **Enable filter** for each part it found.
+The printer checks for a **tool offset sensor** and a **filter fan**. Press **Enable filter**
+if it found the fan. You may see **Restart** already. Finish the sensor steps before pressing it.
 
-The tool offset sensor needs a file from Prusa's firmware. If the printer asks for it:
+- **No sensor found** — Calibration will measure nozzle height only.
+- **Sensor already enabled** — No further sensor setup is needed.
+- **Sensor found** — If **Enable sensor** is already visible, go straight to step 3 below.
+  Otherwise, follow all three steps.
 
-1. In Mainsail, open **Machine** and upload the `.bbf` of the Prusa firmware your printer ran (from
-   [What you need](#what-you-need)) to the configuration files.
-2. Press **Find file**. The printer only accepts the version it really ran.
+1. Open **Machine** in Mainsail. Upload the Prusa `.bbf` your printer last ran
+   (from [What you need](#what-you-need)) to the configuration files.
+2. Press **Find file**. This extracts the sensor firmware from the matching file.
+   Wait for **Enable sensor** to appear.
+3. Press **Enable sensor**. Check that the printer says **Tool offset sensor: enabled.**
 
-Then press **Restart**, or **Continue** if you enabled nothing.
-
-**You should now see:** after a restart, the setup comes back and says which parts are on. Press
-**Calibrate**.
+Press **Restart** once the parts you want are enabled, or **Continue** if nothing changed.
+After a restart, check the list of enabled parts when setup returns. Press **Calibrate**.
 
 ### The calibration
 
@@ -388,9 +392,18 @@ at is right."
 
 - *It ends with "Done" but without a check:* your installer was an older one that updates only
   Klipper. Type the same command again.
-- *The update was cut off,* for example by a power failure: type the same command again. It finishes
-  the update. If it said **KLIPPER STAYS OFF**, don't restart the Raspberry Pi first: do the steps that
-  it shows below that line.
+- *The update was interrupted.* If the installer says **KLIPPER STAYS OFF**, leave Klipper
+  stopped, keep the Pi on and follow the recovery command it prints. If the checkout is intact,
+  repeat the original update command.
+- *The installer is missing or incomplete after a power cut.* If the marker
+  `~/klipper/.git/coreone-checkout` exists, use the saved installer with the **same release tag**
+  you chose in step 2. Replace `<version>` with that tag.
+
+      bash ~/klipper/.git/coreone-install.sh --version <version>
+
+  If either the marker or the saved script is missing, or recovery fails, keep Klipper stopped and
+  [ask for help](#when-something-doesnt-work). After recovery, finish steps 3 and 4 and
+  run `~/klipper/coreone/install.sh --check` to confirm that the versions match.
 - **Don't update Klipper from Mainsail's update page.** It shows Klipper as up to date on purpose.
   "Hard recovery" there would install the official Klipper, which doesn't know INDX.
 - Mainsail shows another version number for Klipper, such as `v0.0.0-7449`. The right one is in the
@@ -398,8 +411,9 @@ at is right."
 
 ## Going back to Prusa's firmware
 
-**Nobody has tried this from this Klipper yet.** It should work, because Klipper doesn't touch the
-part of the printer that installs firmware, or the firmware of the head and the other boards.
+**Nobody has tried this return path from the INDX BBF yet.** That BBF keeps Prusa's
+bootloader and leaves the head and extension board on stock firmware. If the bootloader
+was replaced, stop and check the [installed layout](OWNERS_GUIDE.md#4-return-to-stock-prusa-firmware).
 
 1. Put Prusa's `.bbf` for the Core One **INDX** on the USB stick, as the only `.bbf` there.
 2. Plug the stick into the printer and press the reset button. The printer should offer the file.

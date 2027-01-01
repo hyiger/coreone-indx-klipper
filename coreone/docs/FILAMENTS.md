@@ -34,9 +34,19 @@ it, the printer also asks for the brand and the color, and each tool shows the s
 
 <img src="pictures/screen-vendor.png" alt="What brand is the PLA?" width="380">
 
-Filament DB is already on the Raspberry Pi if you used the card image, but it's switched off. It
-stores its data in your own database (MongoDB Atlas). It answers only on the Raspberry Pi, not on
-your home network. Dockside has a **Filament DB** page for it.
+Filament DB stores its data in your database (MongoDB Atlas). Its service answers only on
+the Raspberry Pi. Use Dockside's **Filament DB** page to manage it.
+
+### Install the bridge
+
+The card image includes the bridge and leaves Filament DB switched off. If you used that
+image, skip to [Switch it on](#switch-it-on) or [NFC reader setup](#set-it-up).
+
+On an existing system without the card image, install the bridge once and restart Moonraker
+**while the printer is idle**. This also prepares the bridge for an NFC reader.
+
+    sudo ~/klipper/coreone/host/filament-db.sh install
+    sudo systemctl restart moonraker
 
 ### Switch it on
 
@@ -45,8 +55,8 @@ allow your home network's address under **Network Access** if you haven't yet. T
 
     ~/klipper/coreone/host/filament-db.sh on
 
-Paste the connection string when it asks. It isn't shown, and it's stored where only your account can
-read it. The first start downloads Filament DB, about 70 MB.
+Paste the connection string when prompted. The terminal hides it as you type.
+The first start downloads Filament DB, about 70 MB.
 
 The other commands start the same way, with `~/klipper/coreone/host/`:
 
@@ -59,11 +69,6 @@ The other commands start the same way, with `~/klipper/coreone/host/`:
 
 After you change the connection string, no filaments are shown until Filament DB has restarted with
 the new one. If that takes longer than two minutes, switch it off and on.
-
-*If you didn't use the card image*, install it once, and restart Moonraker while the printer is idle:
-
-    sudo ~/klipper/coreone/host/filament-db.sh install
-    sudo systemctl restart moonraker
 
 ### Subtract what a print used
 
@@ -78,22 +83,28 @@ is off until you switch it on, on Dockside's Filament DB page.
   it fed if you cancel the print instead of loading new filament, or if a backup tool takes over.
   With a backup tool, leave the empty tool alone until the print is over: if you push new filament
   into it sooner, that tool is left out.
-- **Which prints count:** only prints that started while recording was on.
+- **Which prints count** — Keep recording enabled from the start of a print until it ends.
+  Switching recording off discards the starting measurements for the current print. Even if
+  you switch it back on immediately, that print's usage will be missing from the spool weights.
+  Recording resumes with the next print.
 - **To undo it:** delete the record in Filament DB. The grams go back to the spool.
 
 The printer never adds spools or filaments to Filament DB.
 
-If Filament DB doesn't answer at the end of a print, the record waits for up to a week and is sent
-when it does. It only goes to the database that was connected when the print started. If the printer
+If Filament DB doesn't answer when a recorded print ends, the completed record waits for up
+to a week. It goes only to the database connected at the start of the print. This retry queue
+cannot recover measurements discarded by switching recording off. If the printer
 can't tell whether a record arrived, it doesn't send it twice. It tells you to check the weights of
 the spools instead.
 
 ### Who can change it
 
-Any device that can control the printer can also switch Filament DB on or off, change the connection
-string, and switch recording. By default, that's every device on your home network. Nobody can read
-the connection string back from the printer. Dockside's view-only page (`/dockside/look`) offers none
-of this.
+Any device that can control the printer can switch Filament DB on or off, replace the connection
+string and change the recording setting. By default that includes every device on your home
+network. Dockside's view-only page (`/dockside/look`) offers none of these controls.
+
+The bridge does not return the stored connection string to Dockside. On the Pi, your account
+and root can read it in `/etc/filament-db/connection.env`.
 
 If you run Moonraker with `-v`, it writes every request to `moonraker.log`, and a connection string
 sent from Dockside would end up there. Dockside refuses to send one in that case. Use
@@ -116,6 +127,9 @@ sticker, using the same reader. The printer itself never writes to a tag.
 
 ### Set it up
 
+First [install the bridge](#install-the-bridge) if you didn't use the card image.
+Filament DB itself can stay switched off. You can use the reader without a database connection.
+
 1. Plug the reader into a USB port of the Raspberry Pi. Put it where you can hold a spool to it, and
    don't leave a spool lying on it.
 2. Install it. This downloads about 170 kB:
@@ -126,9 +140,6 @@ sticker, using the same reader. The printer itself never writes to a tag.
    nothing. Press Ctrl-C to stop.
 
        ~/klipper/coreone/host/nfc-reader.sh test
-
-*If you didn't use the card image*, also run `sudo ~/klipper/coreone/host/filament-db.sh install`.
-Filament DB itself can stay switched off.
 
 To remove the reader later, run `sudo ~/klipper/coreone/host/nfc-reader.sh remove`.
 

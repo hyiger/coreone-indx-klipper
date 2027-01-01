@@ -916,50 +916,57 @@ and the first of them ("Not run, as the print is being stopped").
 `M105`, `M112`, `M114`, `M115`, `SOFT_ABORT`, `TURN_OFF_HEATERS`, `RESTART`, `FIRMWARE_RESTART` and
 `HOST_PRINT STATE=end` do run. (Simulated only.)
 
-<a id="a-line-of-a-host-that-fails"></a>**A line of a host's print that fails.** A file stops at an
-error; a host may go on with its next line. After most errors it can: the head is where it was. But
-Klipper stops the print if the next lines would go somewhere else:
+<a id="a-line-of-a-host-that-fails"></a>**When a command in a streamed print fails.** A local
+file stops on an error. A streaming host may send the next command anyway. Klipper stops the
+print if continuing could send the head to the wrong place or put the operator at risk.
 
-- A tool change failed in that line and nobody is asked about it.
-- The line has moved the head and left it somewhere else (at a dock, in the waste bin, down at the bed), or
-  X and Y are not homed any more: a home, a purge, a probe, a spool join, a macro with one of these, or a
-  move of which a part was made before the rest was refused (an arc, `G2` or `G3`, that leads out of the
-  work area on its way).
-- The line has left another mode or another zero (`G90`/`G91`, `M82`/`M83`, `G92`, an offset), as a macro
-  does that fails before it sets them back.
-- Somebody may have a hand at the tools, as while a filament load waits for an answer.
+- A tool change failed without a prompt for the operator.
+- The failed command moved the head or cleared X/Y homing. Examples include a failed home,
+  purge, probe or spool join, and an arc (`G2` or `G3`) that ran partway before leaving the
+  work area.
+- A macro failed before it could restore the positioning mode (`G90`/`G91`), extrusion mode
+  (`M82`/`M83`), origin (`G92`) or an offset.
+- The operator may be handling the tools, for example while a filament load waits for an answer.
 
-The host gets the error and then `action:cancel`, the print is over (`HOST_PRINT STATE=end` changes
-nothing any more), and the lines that it had sent by then are left out as above, but for those that turn a
-heater off (`M104 S0`, `M140 S0`). The heaters go off, and the head stays where it is. What the host sends
-after that does run. So does its own `CANCEL_PRINT`, if it had sent one by then, with all that comes after
-it. A move that is refused before the head has moved stops nothing, nor does a relative one (`G91`) of
-which the bed mesh has let a part through: it may be a jog that goes too far, in a pause that the host has
-told nobody of. (In a print with `G91` the moves after it are off by that one.)
-Nor does an error in a print that the host has canceled, or without a print.
+When Klipper stops the print, the host receives the error followed by `action:cancel`.
+The heaters turn off and the head stays where it is. `HOST_PRINT STATE=end` has no further
+effect. Klipper discards queued lines as described above, but still honors heater-off commands
+(`M104 S0` and `M140 S0`). If the host already sent `CANCEL_PRINT`, Klipper runs it and the
+commands that follow it. New commands from the host also run.
 
-A host whose print is to go on or to start, and doesn't, is told so in the same way: after a line that is
-refused or fails, for whatever reason, while a print is paused (`action:paused`), or while there is no
-print and somebody may have a hand at the tools (`action:cancel`). That is a `RESUME`, a macro's own name
-for it (`RESUME_BASE`), a `HOST_PRINT` with a parameter that can't be read, or an `INDX_RETRY_CHANGE`
-after which the tool change still waits. Only a refused move changes nothing there: a host may move the
-head in a pause.
+A move refused before the head moves does not trigger this stop. Neither does a relative move
+(`G91`) that bed meshing split and only partly executed. This could be a jog during a pause
+known only to the host. In a relative print, the missing distance shifts later moves. The stop
+also does not apply after host cancellation or when no print is active.
 
-The lines that it had sent behind it are left out as well, up to a `CANCEL_PRINT`, and the heaters stay as
-they are. If the line that failed was about something else (a `G28`, say), its next `RESUME` or
-`HOST_PRINT` runs as well, and if the print goes on with that, the host is told so (`action:resumed`).
-While Klipper still holds the pause of a print that is over, only a line that is about a pause or a print
-counts: any other is one of the next print, which goes on. The same if the print was resumed in the host
-alone and has had 20 moves since: an error that changes nothing doesn't pause it again. (Simulated only.)
+**When a start or resume fails.** Klipper sends `action:paused` if the print remains paused.
+If there is no print and the operator may be handling the tools, it sends `action:cancel`.
+Examples include a refused `RESUME` or `RESUME_BASE`, an invalid `HOST_PRINT` parameter
+and an `INDX_RETRY_CHANGE` that still needs an answer. A refused manual move during a
+pause leaves the pause unchanged.
 
-**What a host reads of an error.** A line with `!!` ends the print in OctoPrint (it cancels the print, or
-disconnects, as its settings say), whatever the error was about, and also while it pauses or resumes. So
-only an error of one of its own lines gets there as `!!`. One of somebody else, as of a button of a screen
-that is refused, is a message there (`//`), and so is one of its own that leaves the print paused, as of a
-`RESUME` that is refused. A line of the print that runs in a pause of Klipper all the same, because the
-host went on by itself, is an error if it fails: it is missing in the print. Screens and Moonraker get all
-of them as errors. So does the host after a shutdown, and while the printer prints a file from its own
-storage, also one that OctoPrint has started there. (Simulated only.)
+Klipper leaves the heater targets alone and discards queued lines up to `CANCEL_PRINT`.
+If an unrelated command such as `G28` failed, Klipper can still run the next `RESUME` or
+`HOST_PRINT`. It sends `action:resumed` if printing continues.
+
+If Klipper still holds a pause from a finished job, only print or pause commands count
+toward that old pause. Other lines belong to the next print. After the host resumes on its
+own and sends 20 moves, an error that leaves the printer unchanged no longer pauses the print
+again. These cases have been tested in simulation only.
+
+**How OctoPrint sees errors.** OctoPrint can cancel a print or disconnect when it receives
+`!!`, even during a pause. Klipper therefore distinguishes errors from messages on the host
+connection. The screen and Moonraker still receive all these failures as errors.
+
+| What failed | What the host receives |
+|---|---|
+| A command the host sent during normal streamed printing | Error (`!!`) |
+| A screen or console action during a streamed print | Message (`//`) |
+| A host command that leaves the print paused, such as a refused `RESUME` | Message (`//`) |
+| A print line the host continued to send while Klipper was paused | Error (`!!`) because the print would miss that line |
+| Any command after shutdown or during a local file print, including a file started by OctoPrint | Error (`!!`) |
+
+These cases have been tested in simulation only.
 
 **A host that sends lines ahead**, before the `ok` of the last one, is best told not to (in OctoPrint
 that is the setting for unacknowledged lines). A failed tool change can't be asked about then and stops
@@ -968,25 +975,30 @@ the print, and every [pause](#a-pause-of-a-host-print) comes after those lines. 
 doesn't wait for any answer can be canceled, but not paused in order: what it writes runs on in the pause.
 So does what a host sends that has more than 1000 lines on their way.
 
-<a id="a-pause-of-a-host-print"></a>**A pause that isn't a line of the host** - from a screen or a
-console, for a runout, stuck filament, the fan of the heat break, a lost nozzle, or a full waste bin -
-finds the next line of the host on its way, and with some hosts a few more. Klipper tells the host first
-(`action:paused`), reads until nothing has come for 0.1 s, and runs those lines. If only the start of a
-line has come, the pause waits for its end, 3 s at most. Then `PAUSE` runs, and
-notes the place where the print really is. So none of them runs from the place where the pause parked the
-head, and `RESUME` goes on with the next one. If one of them waits for a temperature, the pause comes after
-that and says so ("The print will pause after this step"). If the print ends with those lines, or one of
-them fails and stops it, there is nothing to pause ("That print is already over, so it wasn't paused"),
-and a host that has another print to send is told to go on (`action:resumed`). If one of them
-is a tool change, the print goes on with that tool, and an `M600` that was sent by a screen changes no
-filament and says so. A file, and a `PAUSE` with no print, wait for nothing. Nor does a pause that finds
-the head in a dock or, but for a print that purges with its own lines, in the waste bin: from there a line
-of the print would lead through a wall, so those lines run in the pause. A line whose end comes only when
-the print is already paused has missed its place, and would run from where the head is parked: Klipper
-refuses it, and the print, which can't go on without it, is stopped (`action:cancel`, heaters off). A
-comment, or a line that is about the pause itself, is none of these. The pause can't know of a whole line
-that its host sends later than those 0.1 s, with a very slow connection: that one runs in the pause.
-(Simulated only.)
+<a id="a-pause-of-a-host-print"></a>**When Klipper or the operator pauses a streamed print.**
+A screen, console, filament runout or jam, heat break fan fault, lost nozzle or full waste bin
+can trigger a pause while the host still has commands in flight.
+
+1. Klipper sends `action:paused` to the host and reads until no new data arrives for 0.1 s.
+   For a partial line, it waits up to 3 s for the rest.
+2. Klipper runs the buffered lines before `PAUSE` saves the position and parks the head.
+   A temperature wait delays the pause (“The print will pause after this step”).
+3. `RESUME` continues with the next line. If a buffered command changed tools, the print
+   continues with the new tool. In that case a screen-initiated `M600` reports that it
+   skipped the filament change.
+
+If those lines finish or stop the print, Klipper reports “That print is already over, so it
+wasn't paused” and sends `action:resumed` so the host can proceed with another print.
+
+Local files and a `PAUSE` outside a print need no such wait. If the head is in a dock or
+in the waste bin, running the next line before parking could move it through a wall. In that
+case the buffered lines run during the pause instead. The bin exception does not apply
+when the print itself is purging there.
+
+If a partial print line finishes only after the pause, Klipper refuses it, sends
+`action:cancel` and turns off the heaters. Comments and pause commands are exempt.
+A complete line sent after the 0.1 s quiet period can still run during the pause.
+These cases have been tested in simulation only.
 
 An `M112` works at once whenever it comes, also while another command runs and up to 1000 lines wait.
 
@@ -999,10 +1011,10 @@ change) keeps g-code to itself, and the command of a screen would only run after
   failed: `on_error_gcode` doesn't run. Who typed the wait in a console gets "Print canceled during heat
   wait". A move, a dwell (`G4`), a homing move and a mesh still go on to their end first.
 - A **pause** ends `M190` and `M191` of a file at once. The bed and the chamber keep what they were
-  set to, and `RESUME` runs that line again, so the print still waits for them. `RESUME` needs a
-  nozzle that is heated or not there: a start g-code that waits for the bed first should set the nozzle
-  before that (the one in `coreone/slicer` does).
-- Any other **pause** comes after the command that waits, and says so: "The print will pause after this
+- A **pause** interrupts `M190` and `M191` in a local file immediately. The bed and chamber
+  keep their targets. `RESUME` repeats the interrupted line. With a tool mounted, set a positive
+  nozzle target before the wait, as the supplied slicer profile does. A recognized
+  [startup pause](#startup-pause) can resume below extrusion temperature.
   step". That is also a pause of `M190` in the print of a host, or of a macro in its place.
 - Each of them is **for the print that there was when it was sent**. If that print is over when its turn
   comes, nothing is done ("That print is already over, so it wasn't canceled"), and the next print is
@@ -3781,10 +3793,10 @@ something else. There are two things for that:
 - **`coreone/slicer`** has a printer profile for Klipper: Prusa's start, tool change and end
   g-code with the commands of this fork, and a script that puts it into a configuration of
   PrusaSlicer. See its `README.md`. This is the way to print.
-- **`[indx_gcode]`** has the commands of Prusa's g-code that mean something here, and takes the
-  ones that mean nothing without a word. The profile above needs it for a few
-  (`M572`, `M906 P`, `M201`, `M204`, `M106 P6`), and it keeps a file that was sliced for Prusa's
-  firmware from doing harm.
+- **`[indx_gcode]`** handles selected commands used by this profile, including `M572`,
+  `M906 P`, `M201`, `M204` and `M106 P6`. It ignores some commands and rejects others.
+  **Re-slice files made for Prusa firmware with the Klipper profile before printing.**
+  The compatibility layer cannot make a stock file safe to run.
 
 ```
 [indx_gcode]
@@ -3807,7 +3819,8 @@ includes it and the macros.
 | `M106 P6 S<0–255>`, `M107 P6` | The fan of the docks, if the configuration has it (below). Not the print fan, which Klipper's own `M106` would take it for |
 | `M106 P<n>`, `M107 P<n>` | Another fan that is not the print fan (the chamber, the filtration): nothing |
 | `M555 X Y W H` | Remembers the part of the bed that is printed on, for this print |
-| `G29 P1` | `BED_MESH_CALIBRATE`, on that part if it was given (no further than the mesh of the configuration, and at least 1 mm wide for each probe). Other `G29` are steps of the firmware's leveling: nothing |
+| `G29 P1` | Runs `BED_MESH_CALIBRATE` on the specified area, limited to the configured mesh and at least 1 mm wide per probe |
+| Other `G29` phases | A negative `P` or a value strictly between 1 and 2 (such as `P1.5`) raises an error and stops a file print. Other valid phases and `G29` without `P` do nothing |
 | `M600` | Stock: the guided filament change of the macros (`filament.cfg`): the print is paused, the nozzle goes to the waste bin, prompts ask for the new filament. Without the macros: `PAUSE` |
 | `M601` | `PAUSE` |
 | `M201 X<a> Y<a>` | A limit of the acceleration (the lower of the two) |
@@ -3839,15 +3852,16 @@ tachometer_ppr: 2
 pins: !PF13
 ```
 
-**Without that section nothing drives the pin and the fan runs all the time.** With it the fan
-is off until it is asked for: `SET_FAN_SPEED FAN=dock_fan SPEED=1` by hand, `M106 P6` in a
-print. (Checked on a printer on 2026-12-11: off after a restart, about 5800 rpm at full speed.
-`M106 P6` is simulated only.) Prusa's firmware has no rule of its own for this fan either: it
-does what `M106 P6` says, gives it no less than 9 % when it is to run, and turns it off when a
-print is over. `[indx_gcode]` does the same; "over" is a print from the virtual SD card that is
-complete, cancelled or in error, or the end of a print that a host streams, and the fan stays on
-while a print is paused. When the fan runs
-is the slicer's business: Prusa's profile, and the one of `coreone/slicer`, turn it on at full
+**The INDX firmware sets PE11 low at startup (`!PE11`), keeping the dock fan off.**
+Omitting `[fan_generic dock_fan]` removes speed control. It does not provide continuous
+cooling. With the supplied configuration, use `SET_FAN_SPEED FAN=dock_fan SPEED=1` by hand
+or `M106 P6` in a print. On 2026-12-11 the fan was off after a restart and ran at about
+5800 rpm at full speed on the test printer. `M106 P6` has only been tested in simulation.
+Prusa's firmware follows `M106 P6`, applies a minimum speed of 9 % and turns the fan off when a
+print is over. `[indx_gcode]` turns it off when a virtual SD print finishes, fails or is
+cancelled, or when a streamed print ends. The fan keeps running through a pause.
+
+The slicer determines when to run the fan. Prusa's profile and `coreone/slicer` turn it on at full
 speed from the second layer for a print with more than one tool that has PLA, PVA, BVOH, PVB or
 a flexible filament in it, at `S100` from the fourth layer for one with PETG, CPE or PCTG, and
 not at all for a print with one tool or with other materials.
@@ -3893,13 +3907,15 @@ while a print runs or is paused, of a file or of a host.
   nozzle is switched off (`idle_timeout.cfg` of `coreone/macros`): `RESUME`, or `M24` after
   `M25`, heats it again and waits before the print goes on. A `PAUSE` (or `M600`) after such
   a timeout in an `M25` pause heats to the temperature the nozzle had before the timeout.
-  `RESUME` does not go on while the nozzle is set below `min_extrude_temp`: heat it, then
-  `RESUME` again. (A print that was paused with an empty head goes on without a nozzle.) Without
-  a paused print the idle timeout turns the heaters and the motors off. (Simulated only.)
-- **A pause before the first layer** finds the nozzle too cold to extrude, as it should be: at
-  100 to 120 °C while the bed heats up, and at the temperature for probing (150 °C for PLA) from the
-  cleaning before the bed mesh until the mesh is done. `RESUME` goes on at the temperature that the
-  print had, also after an idle timeout or when somebody heated the nozzle in the pause. After a
+  During normal printing with a tool mounted, if `RESUME` refuses a target below
+  `min_extrude_temp`, heat the nozzle to the print temperature and retry. A print paused
+  with an empty head can resume with the head still empty. Without a paused print the
+  idle timeout turns off the heaters and motors. (Simulated only.)
+- <a id="startup-pause"></a>**A pause before the first layer** can have a positive nozzle
+  target below the extrusion minimum. The nozzle typically waits at 100 to 120 °C while the bed
+  heats up, then stays at the probing temperature (150 °C for PLA) from nozzle cleaning through
+  bed meshing. `RESUME` restores that saved target, even after an idle timeout or if you heated
+  the nozzle during the pause. There is no need to heat it to printing temperature first. After a
   filament change (`M600`, or **Load again** at a [tool that feeds nothing](#a-tool-that-feeds-nothing))
   the nozzle is hot and full. **Resume print** makes it ready for probing again then, as the start of
   the print does it: `INDX_CLEAN_NOZZLE FOR_PROBING=1`, 25 mm more in the waste bin. The macros know
@@ -3913,8 +3929,11 @@ while a print runs or is paused, of a file or of a host.
   `M148`) is an optional part of it (`filtration.cfg`). The check of the printer model
   (`M862.2`, `M862.3`) is made, as a warning. The checks of the firmware (`M862.4` to `M862.6`)
   are ignored, not done.
-- **The fan of the docks knows nothing of temperatures.** It runs when the file says so, as with
-  Prusa's firmware. A fan that does not turn is not noticed (Prusa's firmware warns).
+- **Dock fan speed comes from the file**, independent of nozzle temperature. In the supplied
+  configuration, `[indx_fan_watch]` checks the tachometer during a print at 30% speed or
+  higher. After spin-up, ten seconds of stopped readings trigger a warning once per print.
+  Printing continues. See [Other fans](#other-fans) for limits. Monitoring has only been
+  tested in simulation.
 - **The printer configuration has the last word on speed.** A move is never faster than
   `max_velocity`, and with `[indx_gcode]` a print never accelerates harder than `max_accel`,
   whatever the slicer asks for. `SET_VELOCITY_LIMIT` is not held back: it is the command to
@@ -4729,7 +4748,10 @@ What to keep in mind:
 
 ## Testing
 
-Everything below runs without a printer. See `coreone/test/indx/README.md`.
+Everything below runs without a printer. The SD card tests need a **case-sensitive
+temporary directory** so `later.gcode` and `LATER.GCODE` are separate files. If necessary,
+set `TMPDIR` to a writable directory on a case-sensitive volume. See the
+[test instructions](../test/indx/README.md).
 
 - `indx_proto_test.c` — the Modbus framing, CRC and FIFO parsing of the micro-controller code.
 - `prusa_xcheck` — the same code, and the register packing of `indx_head.py`, against **Prusa's own

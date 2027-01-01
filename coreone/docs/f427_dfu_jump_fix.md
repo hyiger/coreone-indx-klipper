@@ -1,5 +1,9 @@
 # STM32F4 software-USB-DFU: the jump-fix, and why the Core One still can't use it
 
+> **Historical experiment on a Core One without INDX.** This concerns the STM32 ROM's
+> USB DFU mode. The [Core One INDX installation](INSTALL.md#3-put-the-firmware-on-the-printer)
+> uses a BBF on a USB stick and Prusa's bootloader. **Leave the H503 on stock firmware.**
+
 *Investigation 2026-06-07, Prusa Core One xBuddy (STM32F427). Status: jump bug root-caused +
 fixed; F427 USB-DFU nonetheless blocked on this board by a hardware (VBUS routing) limitation.
 This documents the finding only — there is no upstream PR.*
@@ -17,9 +21,8 @@ This documents the finding only — there is no upstream PR.*
   controller, not by the F427's **PA9** — which is the pin the F4 OTG_FS ROM bootloader monitors to
   detect "USB plugged in". The ROM therefore enters, sees no VBUS, and never enumerates. Driving
   PA9 high in software to fake VBUS does **not** take (the ROM reconfigures the pin).
-- This also kills the **BOOT0-strap** route (same ROM, same dead PA9). So **F427-over-USB DFU is a
-  hardware dead-end on the Core One.** The F427 stays on SWD; the **H503 DFU** is the no-tools path
-  (see `docs/h503_dfu_flashing.md`).
+- The BOOT0 strap leads to the same ROM and the same PA9 limitation. This rules out the
+  F427 ROM USB DFU route on the tested board. Prusa's USB-stick updater is independent of it.
 
 ## Background
 
@@ -111,15 +114,18 @@ Two consequences:
 
 **Do not ship the jump-fix in the Core One's deployed firmware.** Without working USB it converts a
 DFU attempt from a harmless "boots Klipper" into a "STUCK in ROM, no USB" that needs an SWD reset
-to recover. It was reverted from the flashed firmware here; it lives only in this writeup (and the
-[[f427-usb-power-and-swd]] memory) for a future F4 upstream contribution.
+to recover. The change was reverted on the test printer.
 
-## What to use instead
+## Choosing the installation and recovery path
 
-- **F427:** flash over **SWD** (`coreone/flash-noboot.sh`; the probe is marginal, retry the
-  `mode=UR freq=400` connect — it trains first-try once the contact lands).
-- **H503 (extension):** **USB-DFU works** and is the genuine no-tools path —
-  `docs/h503_dfu_flashing.md` (boot-flag at `0x20007C00` + `dfu-util`).
+For **Core One INDX**, follow the [installation guide](INSTALL.md). Its F427 image keeps
+Prusa's bootloader, which reads the BBF from the USB stick. Keep the extension board on
+Prusa's firmware.
+
+**The experimental `noboot` layout replaces the F427 bootloader.** It removes USB-stick
+recovery and requires SWD to restore stock firmware. Check the
+[installed layout and recovery requirements](OWNERS_GUIDE.md#4-return-to-stock-prusa-firmware)
+before choosing a recovery method.
 
 ## References
 

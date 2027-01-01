@@ -50,9 +50,12 @@ printer yet. If it doesn't, switch the printer off.
 
 <img src="pictures/qs-calibrate.png" alt="Calibration, step 1 of 9: Homing" width="640">
 
-**You're done when** Dockside says **"The printer is calibrated"**. To check everything at once, open
-a [command window](INSTALL_SSH.md#opening-a-command-window) to the Raspberry Pi and type
-`~/klipper/coreone/install.sh --check`:
+**You're done when** Dockside says **"The printer is calibrated"**. To check the installation,
+open a [command window](INSTALL_SSH.md#opening-a-command-window) on the Raspberry Pi and run
+`~/klipper/coreone/install.sh --check`.
+
+The picture shows example output. Your Klipper version, Dockside revision and hardware checks
+may differ.
 
 <img src="pictures/qs-term-check.png" alt="install.sh --check: everything that was looked at is right" width="720">
 
@@ -96,14 +99,24 @@ changing filament, several tools, questions from the printer, and STOP.
 
 ## Updating
 
-When nothing is printing, open a command window to the Raspberry Pi and type the command with the
-version you're updating to. Your Raspberry Pi password may be asked for. Then flash that release's
-`.bbf` as in step 2, and run `--check` again.
+1. Wait for the printer to be idle. Download the new `.bbf` from the
+   [release page](https://github.com/hyiger/coreone-indx-klipper/releases).
+2. Open a [command window](INSTALL_SSH.md#opening-a-command-window) on the Raspberry Pi.
+   Replace `<version>`, including the brackets, with the tag of that release. Run the command
+   and enter your Pi password if prompted.
 
-<img src="pictures/qs-term-update.png" alt="install.sh --version: Klipper and Dockside updated" width="720">
+       ~/klipper/coreone/install.sh --version <version>
 
-Don't update Klipper from Mainsail's update page: it would install the official Klipper, which
-doesn't know INDX.
+3. Flash the `.bbf` from that same release as in step 2 of the installation.
+4. Run `~/klipper/coreone/install.sh --check` again to confirm the versions match.
+
+See [Updating](INSTALL.md#updating) for the full procedure and recovery after an interruption.
+Use the installer above for Klipper. Mainsail's update page would install upstream Klipper,
+which lacks INDX support.
+
+The picture uses an example tag. Use the tag of your downloaded release.
+
+<img src="pictures/qs-term-update.png" alt="Example of the installer updating Klipper and Dockside" width="720">
 
 ---
 
