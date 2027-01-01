@@ -5,6 +5,13 @@ the main board: I2C2 on PF1 (SCL) and PF0 (SDA), address 0x20. Prusa's firmware 
 `io_expander2` and drives it with `M262` to `M268`. With `[tca6408a]` its pins are digital
 outputs for other config sections of Klipper:
 
+> **Removing the last pin assignment can switch on attached hardware.** If you remove the
+> last pin assignment but leave `[tca6408a hackerboard]`, Klipper drives **all eight pins**
+> on connection. By default (`0x38`), P3, P4 and P5 go high and the rest go low.
+> Even `enable_bits: 0` drives all eight pins low.
+> If you don't use the board, omit the whole expander section. Editing the configuration
+> does not reset levels already latched on the chip.
+
 ```ini
 [tca6408a hackerboard]
 i2c_bus: i2c2_PF1_PF0
@@ -28,12 +35,11 @@ What to keep in mind:
 - **On or off.** There is no pwm: a pin can be a `digital_out` (`[output_pin]` without
   `pwm: True`), and a section that asks for anything else (`[led]`, `[fan]`, an endstop) is a
   config error. A light on such a pin is not dimmed.
-- **Inputs are not read.** A pin that no section uses stays an input, which is how the chip
-  powers up: it is not driven. Buttons on the board (`M265` and the "press" actions of
+- **With at least one pin assigned**, Klipper drives the assigned pins and any extra pins
+  selected by `enable_bits`. Those extra pins start high. Other pins remain inputs.
+  With no assignments, the all-output default above applies to any expander name.
+- **Inputs are not read.** Buttons on the board (`M265` and the "press" actions of
   Prusa's firmware) have no counterpart here.
-- **Only the pins in use are outputs.** The others are not touched, unless `enable_bits` names
-  them: a bit that is set there makes its pin an output that is on from the start, for
-  something that is to be on always.
 - **No shutdown value.** After a shutdown of Klipper the chip keeps its levels: nothing on the
   micro-controller knows the chip, and it takes no command any more. So the pins are refused
   for anything that wants watching (a heater: `maximum_mcu_duration`). A `FIRMWARE_RESTART`
@@ -52,10 +58,9 @@ What to keep in mind:
   EEPROM and the USB-C controller there). Nothing of this fork uses those, and the addresses
   differ.
 
-The same section drives the expander of the xBuddy extension board where that board runs this
-fork's firmware (fan power and the power of the head's port): with no pin in use,
-`enable_bits` is the level of all eight pins, which are all outputs then (default `0x38`). See
-`OWNERS_GUIDE.md` and "Head power" in `INDX.md`.
+The xBuddy extension board uses this same all-output mode when it runs this fork's firmware.
+There `enable_bits` controls fan power and power to the head port. The standard INDX installation
+leaves that board on Prusa's firmware. See [the owner's guide](OWNERS_GUIDE.md).
 
 Tested: `coreone/test/indx/tca6408a_pins_test.py` (the logic, with a bus that notes what it is
 asked) and klippy in batch mode with the dictionary of the xBuddy firmware.

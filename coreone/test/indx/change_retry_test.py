@@ -307,7 +307,8 @@ class World(waiting.World):
         commands = {"T%d" % (i,): (lambda gcmd, tool=i: tc.cmd_T(gcmd, tool))
                     for i in range(8)}
         commands.update({name: getattr(tc, "cmd_" + name) for name in (
-            "P0", "INDX_PICK_TOOL", "INDX_RETRY_CHANGE")}, G28=m.home)
+            "P0", "INDX_PICK_TOOL", "INDX_SET_TOOL", "INDX_RETRY_CHANGE")},
+                        G28=m.home)
         for name, func in commands.items():
             self.gcode.register_command(name, func)
     def _add_hardware(self):
@@ -1667,6 +1668,51 @@ def test_lost_nozzle(world, idle, undisturbed):
           "in its first moves: %s" % (tc.current_job(),))
     del handlers["CLEAN"]
     wire.close()
+
+# A nozzle that falls off with no print: one that waits for its time does not
+# start before a pick or INDX_SET_TOOL has ended that.  A pick that fails has
+# not: the hand is in there once more
+def test_print_after_lost_nozzle(world, idle, undisturbed):
+    tc, m = world.changer, world.shop
+    name = "good.gcode"
+    for what, seated, line, starts in (
+            ("a nozzle that isn't back", False, None, False),
+            ("a pick that fails", False, "INDX_PICK_TOOL TOOL=0", False),
+            ("a pick", True, "INDX_PICK_TOOL TOOL=0", True),
+            ("a head that stays empty", True, "INDX_SET_TOOL TOOL=-1", True)):
+        world.fresh(idle)
+        error, sent = world.send("PRINT_AFTER FILE=%s MINUTES=30" % (name,))
+        check(error is None, "PRINT_AFTER: %s" % (error,))
+        m.in_head, m.lock_open = None, False
+        m.status = {'nozzle_present': "absent"}
+        for i in range(2):
+            tc._lost_tool_event(0.)
+        world.reactor.run()
+        check(tc.notice == "The head lost the nozzle of T0",
+              "the nozzle isn't missed: %s" % (tc.notice,))
+        if seated:
+            m.in_docks[0] = 0
+        if line is not None:
+            error, sent = world.send(line)
+            check((error is None) == starts, "%s: %s" % (what, error))
+        # (looked at once more, as after a tool change that was cut short)
+        tc.verified = False
+        tc._verify_state()
+        # Its time comes
+        at, prints = len(m.log), world.machine.stats.job_count
+        error = None
+        try:
+            world.gcode.run_script(
+                world.timers["_PRINT_AFTER"].timer_gcode.render())
+        except world.gcode.error as e:
+            error = str(e)
+        world.reactor.run()
+        prints = world.machine.stats.job_count - prints
+        check((error is None and prints == 1) if starts else
+              (error is not None and "the head lost the nozzle of T0" in error
+               and prints == 0 and len(m.log) == at),
+              "a delayed print after %s: %s, %d prints, moved %s"
+              % (what, error, prints, m.log[at:]))
 
 # What closes its own prompt, or asks something, leaves this question alone
 def test_other_prompts(world, idle, undisturbed):

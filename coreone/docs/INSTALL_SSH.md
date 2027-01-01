@@ -25,9 +25,13 @@ uses `printer` as the name and `anna` as the account. Use your own.
 **You should now see:** a line such as `anna@printer:~ $`. Commands you type there run on the Raspberry
 Pi. Type `exit` to close the connection.
 
-- *"Could not resolve hostname":* your computer can't find the name. Use the Raspberry Pi's number
-  address instead of `printer.local`. Step 4 of the guide says how to find it.
-- *"Connection refused":* SSH is off on this Raspberry Pi. Write the card again, with SSH on.
+- *"Could not resolve hostname"* — Use the Pi's IP address in place of `printer.local`.
+  Step 4 of the guide explains how to find it.
+- *"Connection refused"* — Wait for the Pi to finish starting. Check its IP address in the router
+  and make sure you're connecting to the right Pi. If you have a local console, check whether
+  [SSH is enabled](https://www.raspberrypi.com/documentation/computers/remote-access.html#ssh).
+  **Rewriting the card erases it.** Reserve that for a fresh installation with nothing to
+  keep, or back up the existing card first.
 - *"Permission denied":* the account or password isn't the one you gave Imager.
 
 Commands that start with `sudo` may ask for the same password again.
@@ -39,15 +43,15 @@ Commands that start with `sudo` may ask for the same password again.
 This looks at the Raspberry Pi, Klipper, the printer, Dockside, and the display. It changes nothing. A
 line that starts with `PROBLEM` says what's wrong, and the lines below it say what to do. For example:
 
-    OK       Klipper for the Core One with INDX is installed: v0.13.0-indx.1
+    OK       Klipper for the Core One with INDX is installed: v0.13.0-indx.2
     OK       Moonraker answers
-    PROBLEM  the printer's firmware (v0.13.0-indx.0) is another version than Klipper (v0.13.0-indx.1)
-             Flash the firmware file of the version that is installed here: v0.13.0-indx.1
+    PROBLEM  the printer's firmware (v0.13.0-indx.1) is another version than Klipper (v0.13.0-indx.2)
+             Flash the firmware file of the version that is installed here: v0.13.0-indx.2
              Until then the printer may do things differently from what this Klipper expects
     OK       Dockside opens in a browser: http://printer.local/dockside/
 
 When you ask for help in the [issues](https://github.com/hyiger/coreone-indx-klipper/issues), include
-these lines.
+these lines. Everybody can read them there, so leave out the one with the addresses.
 
 ## Updating
 
@@ -88,28 +92,46 @@ change two things:
 
 [Dockside's own page](https://github.com/hyiger/dockside/blob/main/pi/README.md) has more.
 
-## Installing on a MainsailOS that you have already
+<a id="installing-on-a-mainsailos-that-you-have-already"></a>
 
-Use a Raspberry Pi with MainsailOS and nothing else that you need. The script replaces its Klipper. If
-there's a `printer.cfg`, it's kept under another name.
+## Installing on an existing MainsailOS system
+
+Back up your configuration first. If the installer recognizes an existing INDX `printer.cfg`,
+it normally leaves that file in place without making a copy. To update an existing INDX
+installation, see [Updating](INSTALL.md#updating).
+
+### First installation on a Pi without an INDX configuration
+
+**Nobody has done this on a Raspberry Pi yet.** The script has only run in a container.
+
+Use a Raspberry Pi with MainsailOS 3 (64-bit) and nothing else that you need. The script replaces its
+Klipper. If there's a `printer.cfg`, it's kept under another name. If you have a touchscreen for the
+Raspberry Pi, connect it first, with the Raspberry Pi switched off.
+
+When the installer replaces an existing file, it saves the old one as
+`printer-before-indx-YYYYMMDD_HHMMSS.cfg`. Run these commands on the Pi.
 
     curl -fLO https://raw.githubusercontent.com/hyiger/coreone-indx-klipper/main/coreone/install.sh
     bash install.sh
 
-This installs Klipper from the newest release (or from `main` while there's no release), Dockside for the
-browser, and Dockside on the display if one is connected. It asks for your password when it needs to change
-something outside your home directory. Then continue with step 3 of the guide, using the firmware file of
-the **same release**. [coreone/config/README.md](../config/README.md#setting-it-up) describes what the
-script does and its options.
+This installs Klipper from the newest release, Dockside for the browser, and Dockside on the display if one
+is connected. It asks for your password when it needs to change something outside your home directory.
+When it says "Done", do [step 1](INSTALL.md#1-prepare-the-printer) of the guide, and go on with
+[step 3](INSTALL.md#3-put-the-firmware-on-the-printer), using the firmware file of the **same release**. The
+script shows the address of that release. [coreone/config/README.md](../config/README.md#setting-it-up)
+describes what the script does and its options.
 
-### While there is no release
+### `main` instead of a release
 
-Without a release there's no firmware file to download, and the script installs the newest version of
-`main`. The Raspberry Pi can build the matching firmware file. **This is for people who know Klipper.**
-`main` changes every day, and the first printer runs a firmware build of 2026-12-12, not one from here.
+**This is for people who know Klipper.** `main` changes every day, and there's no firmware file of it to
+download. The Raspberry Pi can build one.
 
 1. Write a card with plain [MainsailOS](https://docs.mainsail.xyz/mainsailos) (64-bit, version 3), start
-   the Raspberry Pi from it, and run the two commands above.
+   the Raspberry Pi from it, and type:
+
+       curl -fLO https://raw.githubusercontent.com/hyiger/coreone-indx-klipper/main/coreone/install.sh
+       bash install.sh --version main
+
 2. Build the firmware file on the Raspberry Pi:
 
        sudo apt install python3-ecdsa gcc-arm-none-eabi binutils-arm-none-eabi libnewlib-arm-none-eabi

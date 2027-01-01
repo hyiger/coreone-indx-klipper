@@ -44,7 +44,7 @@ xBuddy-extension). It is the single source of record for the port — the host (
 **This repository** keeps its history: the commits of the original up to `de91147e`
 (2026-11-28) are the base of `main`, and every change since is a pull request merged with a
 merge commit. `main` is never force-pushed, and `CHANGES.md` names commits by their hash.
-There are no release tags and no release assets yet. The rest of this section describes the
+A release has the tag `v<Klipper version>-indx.<number>`. The rest of this section describes the
 original.
 
 The original's public log is deliberately **one commit** on top of the pinned base, not per-commit history. It is squashed on each release so that internal codenames and review labels never appear in a public repository. The pre-squash per-commit history is preserved on the branch `backup/pre-squash-42`, so the collapse is reversible.
@@ -68,7 +68,7 @@ The `coreone/` directory holds the reproducible build/flash tooling:
 
 Prebuilt H503 images are **not committed** (they embed a version string and would drift from
 source); build them with the scripts above, or download them from the matching **GitHub Release**
-of the original (this repository has no releases).
+of the original (the releases of this repository have none).
 
 ## Deployment
 (As the original has it. On a printer of this repository the host's `~/klipper` is updated by
