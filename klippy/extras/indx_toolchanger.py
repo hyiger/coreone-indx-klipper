@@ -48,6 +48,9 @@ UNKNOWN_NOZZLE_HELP = (
     "Run INDX_PARK_NOZZLE DOCK=<n> to park it in its dock (the printer checks"
     " that the dock is free first), or INDX_SET_TOOL TOOL=<n> to say which one"
     " it is.")
+LOST_NOZZLE_HELP = (
+    "Put it back in its dock. Then pick it up with INDX_PICK_TOOL TOOL=<n>, or"
+    " run INDX_SET_TOOL TOOL=-1 if the head should stay empty.")
 LOST_TOOL_CHECK_TIME = 5.
 LOST_TOOL_CHECK_COUNT = 2
 # How many moves (G0 to G3) a host sends to the pseudo-terminal, one
@@ -660,12 +663,13 @@ class IndxToolchanger:
         self.verified = True
         self.unknown_nozzle = False
         self.head_open = head_open
-        self.notice = None
         self.lost_count = 0
         if tool is None:
             self.heater.set_temp(0.)
             self.head.set_heater_inhibit("There is no nozzle in the INDX head")
         else:
+            # (after a pick that failed, one that was lost is still missing)
+            self.notice = None
             self.head.set_heater_inhibit(None)
             if self.applied_offset != self.offsets[tool]:
                 self.applied_offset = self.offsets[tool]
@@ -1346,6 +1350,18 @@ class IndxToolchanger:
         for name, waits in self.get_questions(rows=True, fresh=fresh):
             return waits
         return None
+    # The same for the start of a print, which has to wait for a nozzle that
+    # the head has lost as well: somebody puts that back by hand.  (What
+    # picks it up again, or says what is in the head, does not ask this.)
+    def get_start_problem(self):
+        waits = self.get_unfinished()
+        if waits is None and self.unknown_nozzle:
+            waits = ("the printer doesn't know which nozzle is in the head. "
+                     + UNKNOWN_NOZZLE_HELP[:-1])
+        elif waits is None and self.notice is not None:
+            waits = "%s%s. %s" % (self.notice[0].lower(), self.notice[1:],
+                                  LOST_NOZZLE_HELP[:-1])
+        return waits
     # The same for each that waits, the innermost first: (its macro, or
     # "dock" for a dock that is calibrated by hand, "aside" for a head
     # that was left in one; what waits, and how to end it).  (A macro that
@@ -1478,7 +1494,7 @@ class IndxToolchanger:
         # a file.  The host is told to stop as well: what it would send
         # next are moves, which nothing else looks at.
         if state == 'start':
-            waits, told = self.get_unfinished(), "cancel"
+            waits, told = self.get_start_problem(), "cancel"
         elif state == 'resume' or (state == 'pause'
                                    and self.from_host is None):
             # (a pause of a print that was not seen yet would begin one
@@ -2603,6 +2619,8 @@ class IndxToolchanger:
             raise gcmd.error("There is a nozzle in the INDX head")
         if not present and tool is not None:
             raise gcmd.error("There is no nozzle in the INDX head")
+        # (also if the head stays empty)
+        self.notice = None
         try:
             self._set_tool(tool)
         finally:

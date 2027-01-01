@@ -3,6 +3,18 @@
 Tests of the INDX tool head support (`coreone/docs/INDX.md`). They run on a PC; there is no
 printer or head involved, and passing them says nothing about the electrical side.
 
+Use Linux for the full suite. The SD card tests need a **case-sensitive temporary
+directory** because they create separate files called `later.gcode` and `LATER.GCODE`.
+On a case-insensitive volume the second file overwrites the first, which can produce a
+misleading `G1 X230` failure. To run the file tests elsewhere, point `TMPDIR` at an
+existing writable directory on a case-sensitive volume.
+
+```bash
+TMPDIR=/path/on/case-sensitive-volume python3 coreone/test/indx/sd_error_cancel_test.py
+```
+
+To run the full suite with a Prusa firmware checkout, use the following command.
+
 ```bash
 coreone/test/indx/run_tests.sh --sim --emu --prusa ~/src/Prusa-Firmware-Buddy
 ```

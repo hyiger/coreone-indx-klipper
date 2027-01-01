@@ -1183,6 +1183,13 @@ copyright notices and per-file license headers are **retained unchanged**; the l
   the loaded mesh (`ZMesh.set_mesh_offsets()`, what `BED_MESH_OFFSET` sets), on a tool change, on a
   changed offset and when a mesh is loaded (it wraps `set_mesh()` of the `bed_mesh` object;
   `bed_mesh.py` is not changed). — 2026-12-07
+- **No print starts while a nozzle is missing from the head (host-side, no reflash).** When the head
+  had lost its nozzle, a print that was set to start later still started at its time, and so did one that
+  somebody started: it homed and went for a tool while a hand could be putting the nozzle back. These
+  starts (`SDCARD_PRINT_FILE`, `M24`, `PRINT_AFTER`, `HOST_PRINT STATE=start`) are refused now, with what to
+  do, until a tool is picked or `INDX_SET_TOOL` says what is in the head. The same goes for a nozzle in the
+  head that the printer doesn't know, which let the print home and then stopped it at its first tool
+  change. A paused print goes on as before (Dockside #348). — 2026-12-31
 - **A delayed print doesn't start while the dock screws are tight (macros, no reflash).** The guided
   calibration has the screws of the docks tightened to measure them, and asks for one turn back at the end.
   Whoever stopped in between and set a print for later (`PRINT_AFTER`) had it pick its first tool from docks
@@ -5357,6 +5364,11 @@ copyright notices and per-file license headers are **retained unchanged**; the l
   `verify-bbf.py` checks the printer version that was asked for. `build-release.sh` does both and names the `.bbf`
   after `git describe`; a tag `v*-indx.*` makes GitHub build it and put it into a draft of a release. Build tooling
   only: the other images are unchanged. — 2026-12-16
+- `.github/workflows/coreone-release.yaml`, `coreone/image/check.sh` — **ready for a first release.** A second run of
+  the job that makes the draft stops when there is a draft already, and so does one that lacks a file. The check of
+  the card image says which Moonraker and Mainsail are in it. `coreone/slicer/LICENSE.AGPL-3.0` is the licence of the
+  slicer's g-code, `utils/pack_fw.py` says where it comes from, and `converge-release.sh`, which moved a published tag
+  by force, is gone. The installer and the card image take Dockside v0.2.0 (`dcad359`). The guides speak of a first test release. No board needs a reflash. — 2026-12-31
 - `coreone/h5/build-h5.sh` — **pin the H503 compiler, matching `build.sh`.** It had the same silent-fallback bug
   `build.sh` once did (`TOOLCHAIN=.dependencies/gcc-arm-none-eabi-13.3.1` exists only in the overlay, PATH'd in by a
   bare `[ -d ] &&`), so a fork H503 build quietly used the system gcc. Now pins `WANT_GCC=14.2.1`, verifies it, and
