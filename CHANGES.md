@@ -1179,6 +1179,13 @@ copyright notices and per-file license headers are **retained unchanged**; the l
   the loaded mesh (`ZMesh.set_mesh_offsets()`, what `BED_MESH_OFFSET` sets), on a tool change, on a
   changed offset and when a mesh is loaded (it wraps `set_mesh()` of the `bed_mesh` object;
   `bed_mesh.py` is not changed). — 2026-12-07
+- **No print starts while a nozzle is missing from the head (host-side, no reflash).** When the head
+  had lost its nozzle, a print that was set to start later still started at its time, and so did one that
+  somebody started: it homed and went for a tool while a hand could be putting the nozzle back. These
+  starts (`SDCARD_PRINT_FILE`, `M24`, `PRINT_AFTER`, `HOST_PRINT STATE=start`) are refused now, with what to
+  do, until a tool is picked or `INDX_SET_TOOL` says what is in the head. The same goes for a nozzle in the
+  head that the printer doesn't know, which let the print home and then stopped it at its first tool
+  change. A paused print goes on as before (Dockside #348). — 2026-12-31
 - **A delayed print doesn't start while the dock screws are tight (macros, no reflash).** The guided
   calibration has the screws of the docks tightened to measure them, and asks for one turn back at the end.
   Whoever stopped in between and set a print for later (`PRINT_AFTER`) had it pick its first tool from docks

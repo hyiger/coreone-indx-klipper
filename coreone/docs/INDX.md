@@ -785,6 +785,12 @@ leave the next one "already paused". An `M109` or a `TEMPERATURE_WAIT` that wait
 to heat up ends, so that the print can be paused; the nozzle cleaner and the tool offset
 calibration end with an error when the heater is turned off while they heat the nozzle.
 
+**No print starts after that until the nozzle is back**, neither one of a file (also one that was set
+to start later, whose time comes then) nor one that a host announces with `HOST_PRINT`: somebody may
+have a hand in the printer to put it back, and a print begins with a home and a tool change. Put the
+nozzle into its dock, then pick it up (`INDX_PICK_TOOL TOOL=<n>`), or run `INDX_SET_TOOL TOOL=-1` if
+the head should stay empty. A pick that fails changes nothing about that. With a nozzle in the head that is not known no print starts either.
+
 #### A tool change that fails in a print
 
 A `T<n>`, a `P0` or an `INDX_PICK_TOOL` that is a line of a print, from a file or from a host, and that
@@ -1497,7 +1503,7 @@ a shorter `unlock_y_offset`; they are marked as provisional there and are not de
 
 `printer.indx_toolchanger` has `state` (`unchecked`, `ready`, `unknown_nozzle`), `tool` (-1: none),
 `head_open`, `busy` (a tool change is under way), `notice` (a lost nozzle, until the head holds a
-tool again), `targets`, `docks`, `offsets`, `calibrating`, `head_in_dock` (the dock that the head
+tool again or `INDX_SET_TOOL TOOL=-1` says that it stays empty), `targets`, `docks`, `offsets`, `calibrating`, `head_in_dock` (the dock that the head
 was put into by hand, or that a tool change was cut short in, until it is out), `out_of_docks` (X
 and Y are homed and the head is in front of the docks as they were calibrated - from the front
 of the one with the smallest Y on, wherever along the row the head is: from there it may go on

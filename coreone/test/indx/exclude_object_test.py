@@ -132,7 +132,7 @@ class Changer:
         pass
     def is_at_print(self):
         return True
-    def get_unfinished(self):
+    def get_start_problem(self):
         return None
     def get_print_tool(self):
         return self.tool, self.tool
