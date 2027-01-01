@@ -38,6 +38,8 @@ RUN git init -q /opt/dockside-src && cd /opt/dockside-src \
 FROM base
 ARG REVISION=local
 LABEL org.opencontainers.image.title="Core One INDX simulator" \
+      org.opencontainers.image.description="A simulated Prusa Core One with INDX: Klipper, Moonraker and Dockside, to try without a printer" \
+      org.opencontainers.image.licenses="GPL-3.0-only" \
       org.opencontainers.image.version="1.0.0" \
       org.opencontainers.image.revision="$REVISION" \
       org.opencontainers.image.source="https://github.com/hyiger/coreone-indx-klipper"

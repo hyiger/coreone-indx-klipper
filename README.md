@@ -15,7 +15,8 @@ extension board, and the tool offset sensor keep Prusa's firmware.
 | Install it | [Quick start](coreone/docs/QUICKSTART.md), or the full [installation guide](coreone/docs/INSTALL.md) |
 | Learn everyday use, with pictures | [Dockside's tutorial](https://github.com/hyiger/dockside/blob/main/docs/TUTORIAL.md) |
 | Slice for it | [PrusaSlicer profile](coreone/slicer/README.md) |
-| Test Dockside and sliced prints on a Pi without a printer | [Real-time Core One INDX simulator](coreone/simulator/README.md) |
+| Try it without a printer, on your computer | [Core One INDX simulator](coreone/simulator/README.md): one line starts a simulated printer with Dockside, and PrusaSlicer can print to it |
+| Test Dockside and sliced prints on a Pi without a printer | [The simulator beside Dockside on a Pi](coreone/simulator/README.md#beside-dockside-on-a-raspberry-pi) |
 | Load, change, and scan filament | [Your filaments and spools](coreone/docs/FILAMENTS.md) |
 | Look up a command or a setting | [INDX.md](coreone/docs/INDX.md), the reference |
 | Ask or report something | [Issues](https://github.com/hyiger/coreone-indx-klipper/issues) |
