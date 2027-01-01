@@ -77,7 +77,7 @@ the nozzle.
 
 **2. Slice and send.** Prusa's own printer profile doesn't work with Klipper. Import the Klipper
 profile once ([how](INSTALL.md#6-set-up-prusaslicer)), slice something small in PLA with one tool, and
-send it to `printer.local`. Other materials haven't been tried.
+send it to `printer.local`. Of the other materials, only TPU has been tried.
 
 **3. Print.** Tap **Files**, then your file. Dockside shows which tool prints what. **Hold**
 **Start print**.

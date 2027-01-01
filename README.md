@@ -6,7 +6,7 @@ extension board, and the tool offset sensor keep Prusa's firmware.
 
 > ⚠️ **Work in progress, on one printer, with a first [test release](https://github.com/hyiger/coreone-indx-klipper/releases).**
 > Nobody has set up a printer from its files yet. The first printer prints PLA with all eight tools at
-> the full speeds of its slicer profile. Other materials haven't been tried. See
+> the full speeds of its slicer profile, and it has printed TPU. Other materials haven't been tried. See
 > [Status](#status). This project isn't affiliated with or endorsed by Prusa Research or Bondtech.
 > Custom firmware is at your own risk.
 
@@ -70,7 +70,7 @@ it differs from Prusa's firmware.
 ## Status
 
 Everything here is the record of one printer: a Core One with INDX and eight tools, a Raspberry Pi 5,
-and PLA.
+and PLA. It has printed TPU too, but the prints in the table were in PLA.
 
 **Has worked on the printer**
 
@@ -87,7 +87,7 @@ and PLA.
 
 **Not tried on a printer yet**
 
-- **PETG, TPU, ASA, and PC**
+- **PETG, ASA, and PC**
 - **Installing from the release files.** GitHub built the firmware file and the card image. Neither has
   been used on a printer or a Raspberry Pi.
 - **What changed in Klipper since the last print on the printer** (2026-12-28), also in homing, the nozzle
