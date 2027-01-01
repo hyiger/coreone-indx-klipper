@@ -11,11 +11,19 @@
 # Copyright (C) 2026  coreone-firmware contributors
 #
 # This file may be distributed under the terms of the GNU GPLv3 license.
-import html, os, subprocess, sys, tempfile
+import html, os, re, subprocess, sys, tempfile
+from pathlib import Path
 
 HERE = os.path.dirname(os.path.realpath(__file__))
 VERSION = "v0.13.0-indx.2"
 PROMPT = "pi@printer:~ $ "
+
+# Use the same revision that check-install.sh compares with the installed copy.
+installer = Path(HERE).parents[1] / "host" / "dockside-web.sh"
+pin = re.search(r'^DOCKSIDE_COMMIT="([0-9a-f]{40})"$', installer.read_text(), re.M)
+if not pin:
+    sys.exit("Cannot read DOCKSIDE_COMMIT from %s" % installer)
+DOCKSIDE = pin.group(1)[:7]
 
 PICTURES = {
     "qs-term-update": [
@@ -44,8 +52,10 @@ PICTURES = {
         ("ok", "Klipper is ready"),
         ("ok", "the printer is connected by USB (/dev/coreone-xbuddy)"),
         ("ok", "the printer's firmware is the version of Klipper (%s)" % VERSION),
-        ("ok", "Dockside is the version of this Klipper (ccab0dc)"),
+        ("ok", "Dockside is the version of this Klipper (%s)" % DOCKSIDE),
         ("ok", "Dockside opens in a browser: http://printer.local/dockside/"),
+        ("ok", "Filament DB and its bridge are the version of this Klipper"),
+        ("ok", "Dockside runs on the display"),
         ("ok", "the Raspberry Pi has enough power"),
         ("ok", "21 GB are free on the Raspberry Pi"),
         ("", ""),

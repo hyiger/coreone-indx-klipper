@@ -20,6 +20,9 @@ ok()   { echo "ok   $*"; }
 fail() { echo "FAIL $*" >&2; exit 1; }
 
 cat "$MOUNT_DIR/etc/coreone-indx-release" "$MOUNT_DIR/etc/mainsailos-release"
+# (the text of a release names them: they are the ones of MainsailOS)
+echo "Moonraker $(in_image pi git -C /home/pi/moonraker describe --always --tags)"
+echo "Mainsail $(cat "$MOUNT_DIR/home/pi/mainsail/.version")"
 [ ! -e "$MOUNT_DIR/tmp/coreone" ] || fail "files of the build are left"
 ! chroot "$MOUNT_DIR" sudo -u pi sudo -n true 2> /dev/null \
   || fail "sudo does not ask for a password"

@@ -41,6 +41,7 @@ def changer(job=(None, "none"), paused=False, pause_count=3, calibrating=None,
     c = object.__new__(indx_toolchanger.IndxToolchanger)
     c.printer, c.reactor = Printer(), Reactor()
     c.calibrating = calibrating
+    c.unknown_nozzle, c.notice = False, None
     c.current_job = lambda fresh=True: (7,) + job
     c._klippy_paused = lambda eventtime: paused
     c._nozzle_cleaner = lambda: None
@@ -67,7 +68,8 @@ def test_questions():
                     c = changer(job, paused, calibrating=2)
                 else:
                     c = changer(job, paused, **{name: status})
-                for ask in (c.get_hands_on, c.get_unfinished):
+                for ask in (c.get_hands_on, c.get_unfinished,
+                            c.get_start_problem):
                     said = ask()
                     check(said is not None and what in said,
                           "%s %s at %s, paused %s: '%s'"
@@ -83,6 +85,30 @@ def test_questions():
     check(c.get_hands_on() is None and c.get_unfinished() is not None,
           "a row of loads: '%s', '%s'"
           % (c.get_hands_on(), c.get_unfinished()))
+
+# A nozzle that the head has lost, or that nobody knows: no print starts, and
+# the reason says what ends that.  What a hand has to do then is refused by
+# nothing else, and a question that waits is said first
+def test_nozzle():
+    c = changer()
+    check(c.get_start_problem() is None, "'%s'" % (c.get_start_problem(),))
+    for unknown, notice, words in (
+            (False, "The head lost the nozzle of T3",
+             ("the head lost the nozzle of T3. Put it back", "INDX_PICK_TOOL",
+              "INDX_SET_TOOL TOOL=-1")),
+            (False, "The head lost its nozzle", ("the head lost its nozzle.",)),
+            (True, None, ("doesn't know which nozzle", "INDX_PARK_NOZZLE",
+                          "INDX_SET_TOOL"))):
+        c = changer()
+        c.unknown_nozzle, c.notice = unknown, notice
+        said = c.get_start_problem()
+        check(said is not None and said == said.rstrip(". ")
+              and all(word in said for word in words), "'%s'" % (said,))
+        check(c.get_hands_on() is None and c.get_unfinished() is None,
+              "%s: '%s'" % (notice, c.get_hands_on()))
+        c = changer(COLD_PULL={'step': "pick"})
+        c.unknown_nozzle, c.notice = unknown, notice
+        check("a cold pull" in c.get_start_problem(), c.get_start_problem())
 
 # A tool change of the print that failed: said before all others, as its
 # answer is the one that lets the print go on
@@ -129,7 +155,7 @@ def test_change():
           % (c.get_hands_on(),))
 
 # Who may ask for a part of the answer, with the reason.  All others ask
-# get_hands_on(), or get_unfinished() before a print starts.
+# get_hands_on(), or get_start_problem() before a print starts.
 PARTS = {
     # the gate: a question lets its own answers in, and CLEAR_PAUSE is
     # refused in the filament change of the print alone
@@ -154,7 +180,7 @@ def test_one_answer():
                 and name != "indx_toolchanger.py"):
                 found.add((name, node.attr))
             if (isinstance(node, ast.Attribute)
-                and node.attr in ("get_hands_on", "get_unfinished")):
+                and node.attr in ("get_hands_on", "get_start_problem")):
                 asked.add(name)
             # (the macros that ask, by their names)
             if (isinstance(node, ast.Constant)

@@ -3030,14 +3030,14 @@ def put_tool(tc, p, tool, target=215.):
     p.status['indx_toolchanger']['tool'] = -1 if tool is None else tool
     p.status['extruder'].update(target=target, can_extrude=target > 170.)
 
-# A print that is paused with this in the head.  then: what the print does
-# itself after its PAUSE
+# A print that is paused with this in the head.  before: what happens in the
+# print until then.  then: what the print does itself after its PAUSE
 def paused_with(sd_dir, how, tool, then=None, before=None):
     m, tc, p, dispatch = resume_machine(sd_dir)
     put_tool(tc, p, tool)
-    if before is not None:
-        before(m, tc, p)
     def pause(script=None):
+        if before is not None:
+            before(m, tc, p)
         p.run("PAUSE")
         if then is not None:
             then(m, tc, p)
@@ -3958,6 +3958,51 @@ def test_hands_on_sd_start(m):
         m.start("good.gcode")
         check(m.gcode.ran == good * 2, "SDCARD_PRINT_FILE after %s: ran %s"
               % (end, m.gcode.ran))
+
+# Nor while a hand puts a nozzle back that the head has lost, or with one in
+# the head that nobody knows: the first moves of a print are a home and a
+# tool change.  A print that waits for its time does not start either.
+def test_lost_nozzle_sd_start(m):
+    sd_dir = m.sd.sdcard_dirname
+    good = ["G1 X2", "G1 X3"]
+    def lost(tc):
+        tc.tool, tc.notice = None, "The head lost the nozzle of T3"
+    def unknown(tc):
+        tc.tool, tc.unknown_nozzle = None, True
+    for begin, waits, end in (
+            (lost, "the head lost the nozzle of T3", "INDX_PICK_TOOL"),
+            (unknown, "doesn't know which nozzle", "INDX_PARK_NOZZLE")):
+        what = " with a nozzle that is %s" % (begin.__name__,)
+        def machine():
+            m = Machine(sd_dir)
+            m.printer.objects['print_stats'] = m.stats
+            tc = host_changer(m)
+            return m, tc, Later(m, tc)
+        m, tc, p = machine()
+        m.sd.cmd_M23(m.gcmd(raw="good.gcode"))
+        begin(tc)
+        sd_refused(m, m.sd.cmd_M24, "M24" + what, waits, end)
+        sd_refused(m, m.sd.cmd_SDCARD_PRINT_FILE, "SDCARD_PRINT_FILE" + what,
+                   waits, end)
+        host_refused(m, tc, "start", "cancel", what, waits, end)
+        msg = refused(p.set)
+        check(msg is not None and waits in msg and not p.status[p.MACRO].file,
+              "PRINT_AFTER%s: %s" % (what, msg))
+        # (as INDX_PICK_TOOL and INDX_SET_TOOL leave it)
+        tc.tool, tc.unknown_nozzle, tc.notice = 3, False, None
+        m.sd.cmd_M24(m.gcmd())
+        m.reactor.run()
+        check(m.gcode.ran == good and m.stats.state == 'complete',
+              "M24 after%s: ran %s, %s" % (what, m.gcode.ran, m.stats.state))
+        # It fell off while a print was waiting for its time
+        m, tc, p = machine()
+        p.set()
+        begin(tc)
+        msg = refused(p.fire)
+        check(msg is not None and "good.gcode wasn't started" in msg
+              and waits in msg and end in msg and not m.gcode.ran
+              and m.stats.state == 'standby' and not p.status[p.MACRO].file,
+              "a delayed print%s: %s, ran %s" % (what, msg, m.gcode.ran))
 
 # The same as start_m25() with a file that a host hands to the SD card
 def start_handed_m25(m, tc):

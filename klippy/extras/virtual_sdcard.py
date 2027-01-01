@@ -352,9 +352,10 @@ class VirtualSD:
             raise gcmd.error(
                 "Cannot start an SD print while Klipper is paused. Run"
                 " CANCEL_PRINT or CLEAR_PAUSE to end the pause.")
-        # Somebody may have a hand at the tools (#297)
+        # Somebody may have a hand at the tools (#297), or puts a nozzle back
+        # that the head has lost
         changer = self.printer.lookup_object('indx_toolchanger', None)
-        waits = changer.get_unfinished() if changer is not None else None
+        waits = changer.get_start_problem() if changer is not None else None
         if waits is not None:
             raise gcmd.error("Cannot start an SD print: %s." % (waits,))
     def _check_change_done(self, gcmd):

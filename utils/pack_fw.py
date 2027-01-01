@@ -1,4 +1,6 @@
 """Generate bin file for boolader."""
+# From Prusa-Firmware-Buddy (utils/pack_fw.py), under the GNU GPLv3.  Changed
+# in 2026: without the archives for resources and the bootloader.
 from argparse import ArgumentParser, Action
 from os.path import splitext
 from hashlib import sha256
