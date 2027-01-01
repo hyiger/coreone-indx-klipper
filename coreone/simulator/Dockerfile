@@ -58,6 +58,7 @@ COPY coreone/macros coreone/macros
 COPY coreone/bbf-puppies.py coreone/
 COPY coreone/telemetry/klipper_telemetry.py coreone/telemetry/
 COPY coreone/test/indx coreone/test/indx
+COPY coreone/slicer/coreone-indx-klipper.ini coreone/slicer/LICENSE.AGPL-3.0 coreone/slicer/
 COPY coreone/simulator coreone/simulator
 ENV PATH="/opt/klipper/coreone/simulator:/opt/klippy/bin:${PATH}" HOME=/home/sim
 USER sim

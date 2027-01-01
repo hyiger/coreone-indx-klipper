@@ -334,11 +334,12 @@ Let go of the head before you press **Measure**, because the motors start right 
 Prusa's printer profile only works with Prusa's firmware. **Don't print a file that was sliced for
 Prusa's firmware.**
 
-1. **Make a printer profile for Klipper**, once. The slicer page says
-   [what to change](../slicer/README.md#by-hand-in-prusaslicer).
+1. **Get the printer profile for Klipper**, once. For Prusa's 0.4 mm high-flow nozzles,
+   [import the ready-made file](../slicer/README.md#the-ready-made-file). For other nozzles,
+   [change Prusa's profile by hand](../slicer/README.md#by-hand-in-prusaslicer).
 2. **Connect PrusaSlicer to the printer.** On the **Plater** tab, click the gear next to the printer's
    name and choose **Add physical printer**. Then set:
-   - the profile you just made
+   - the profile from step 1, with **(Klipper)** at the end of its name
    - **Host Type**: **Klipper (via Moonraker)**
    - **Hostname, IP or URL**: `printer.local`
 3. Press **Test**, then **OK**.

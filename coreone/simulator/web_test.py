@@ -127,6 +127,17 @@ def main():
           "no version of Dockside (%d)" % status)
     print("Dockside %s: ok" % version[:7])
 
+    # PrusaSlicer's file names the address that it was fetched at
+    status, headers, body = ask(address, "/coreone-indx-simulator.ini")
+    text = body.decode()
+    check(status == 200 and "attachment" in headers.get("content-disposition", ""),
+          "PrusaSlicer's file is not offered as a download (%d)" % status)
+    check("\nprint_host = %s\n" % address in text and "@HOST@" not in text,
+          "PrusaSlicer's file does not name %s" % address)
+    check("\n[printer:" in text and "\nhost_type = moonraker\n" in text
+          and "\ngcode_flavor = klipper\n" in text, "PrusaSlicer's file is not whole")
+    print("PrusaSlicer's file: ok")
+
     info = wait_ready(address)
     check(info["config_file"].endswith("/coreone-sim-data/config/printer.cfg"),
           "this is not the simulator: " + info["config_file"])

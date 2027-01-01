@@ -29,18 +29,22 @@ printer. Tools 0 and 1 hold PLA. The other six are empty.
 
 ### Send prints from PrusaSlicer
 
-1. At the top right, click the gear next to the printer's name and choose
-   **Add physical printer**.
-2. Give it a name, for example **INDX simulator**.
-3. Set **Host Type** to **Klipper (via Moonraker)**.
-4. In **Hostname, IP or URL**, enter `localhost:17125`. Click **Test**, then
-   **OK**.
-5. Slice your model. Then click the small button next to **Export G-code**
+1. On the simulator's page, click **Download the settings file**.
+2. In PrusaSlicer, choose **File** > **Import** > **Import Config Bundle** and
+   open that file. It adds the printer **Prusa CORE One INDX 8T HF0.4 nozzle
+   (Klipper)** and the connection **INDX simulator**, and selects both.
+3. Slice your model. Then click the small button next to **Export G-code**
    (its tip reads **Send to printer**) and choose **Upload and Print**.
 
-The model has to be sliced with the Klipper profile for the Core One INDX.
-The [slicer guide](../slicer/README.md) shows how to set it up. Slice for PLA
+PrusaSlicer needs Prusa's own profiles for the **CORE One INDX** with eight
+tools and the 0.4 mm high-flow nozzle. If the printer isn't in your list yet,
+add it first with **Configuration** > **Configuration Wizard**. Slice for PLA
 on tools 0 and 1, unless you loaded other tools.
+
+The file is the [ready-made profile](../slicer/README.md#the-ready-made-file)
+of this port with the simulator added as the printer to send to. To connect
+by hand instead, add a physical printer with the host type **Klipper (via
+Moonraker)** and the host `localhost:17125`.
 
 ### Stop, start again, update, remove
 
@@ -81,9 +85,13 @@ Raspberry Pi) and for Intel and AMD chips. Docker picks the right one.
 - **Intel Mac:** the same steps. The Intel build passes the same timing test
   as the ARM build on GitHub's computers. It has not been tried on an Intel
   Mac yet.
-- **Linux, also a Raspberry Pi with 64-bit Raspberry Pi OS:** the same line
-  works once Docker is installed. For a Pi that runs Dockside on its
-  touchscreen, use [the Pi's guide](#beside-dockside-on-a-raspberry-pi) below.
+- **Linux, also a Raspberry Pi with 64-bit Raspberry Pi OS:** the same line,
+  once Docker is installed and your account can run `docker` without `sudo`
+  ([how](https://docs.docker.com/engine/install/linux-postinstall/)). If it
+  can't, the line says `Docker isn't running`. Without Docker Desktop, stop
+  the simulator with `docker stop coreone-sim` and start it again with
+  `docker start coreone-sim`. For a Pi that runs Dockside on its touchscreen,
+  use [the Pi's guide](#beside-dockside-on-a-raspberry-pi) below.
 - **Windows:** not tried yet. Install Docker Desktop, open **PowerShell**,
   and paste this one line. After about half a minute, open
   <http://localhost:17125/>.
@@ -120,13 +128,11 @@ launcher uses sudo for Docker if required.
 
 ### From a checkout
 
-Start here if you have no offline kit. Check out the revision containing
-the simulator. During review, use the top branch `codex/sim-arm64`.
+Start here if you have no offline kit.
 
 ```sh
 git clone https://github.com/hyiger/coreone-indx-klipper.git
 cd coreone-indx-klipper
-test -f coreone/simulator/pi.sh || git switch codex/sim-arm64
 docker build --platform linux/arm64 --build-arg REVISION="$(git rev-parse HEAD)" \
   -t coreone-indx-sim:1.0.0-arm64 -f coreone/simulator/Dockerfile .
 cd coreone/simulator
@@ -260,7 +266,8 @@ docker run -d --init --name coreone-sim --label org.coreone.simulator=1 \
 | `http://localhost:17125/` | The start page, with the steps for PrusaSlicer |
 | `http://localhost:17125/dockside/` | Dockside with controls |
 | `http://localhost:17125/dockside/look` | Dockside, to look only |
-| Everything else | Moonraker. In PrusaSlicer, add a physical printer with the host type **Klipper (via Moonraker)** and the host `localhost:17125`. |
+| `http://localhost:17125/coreone-indx-simulator.ini` | PrusaSlicer's file: the profile of `coreone/slicer` and this address as the printer to send to |
+| Everything else | Moonraker. In PrusaSlicer, the host type is **Klipper (via Moonraker)** and the host `localhost:17125`. |
 
 `./pi.sh status`, `./pi.sh print FILE`, `./pi.sh stop` and the hardware
 controls below work with this container too. A file list that is empty gets
@@ -270,7 +277,9 @@ starts the demo print; `--no-print` leaves that out.
 
 The image carries the Dockside that was newest when it was built, and
 `/dockside/version` names its commit. Build with
-`--build-arg DOCKSIDE_REF=<commit>` for another one.
+`--build-arg DOCKSIDE_REF=<commit>` for another one. When you build it again
+yourself, Docker can reuse the Dockside of the last time:
+`--no-cache-filter dockside` gets the newest.
 
 Moonraker trusts every caller of this port, as it trusts its own loopback.
 Keep the `127.0.0.1:` in `-p`, so that only this computer reaches it. Only the

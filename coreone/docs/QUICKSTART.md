@@ -75,7 +75,7 @@ the nozzle.
 
 <img src="pictures/qs-push.png" alt="Push the filament in: filament detected at the inlet" width="640">
 
-**2. Slice and send.** Prusa's own printer profile doesn't work with Klipper. Make the Klipper
+**2. Slice and send.** Prusa's own printer profile doesn't work with Klipper. Import the Klipper
 profile once ([how](INSTALL.md#6-set-up-prusaslicer)), slice something small in PLA with one tool, and
 send it to `printer.local`. Other materials haven't been tried.
 

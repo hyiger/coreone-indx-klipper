@@ -11,6 +11,8 @@
 !coreone/macros
 !coreone/test/indx
 !coreone/simulator
+!coreone/slicer/coreone-indx-klipper.ini
+!coreone/slicer/LICENSE.AGPL-3.0
 **/__pycache__
 **/*.pyc
 **/*.so

@@ -13,8 +13,49 @@ PrusaSlicer.
 | File | What it is |
 |---|---|
 | `klipper_start.gcode`, `klipper_toolchange.gcode`, `klipper_end.gcode`, `klipper_before_layer.gcode`, `klipper_layer.gcode` | The g-code of the printer profile, in PrusaSlicer's own macro language |
+| `coreone-indx-klipper.ini` | The ready-made printer profile, for PrusaSlicer to import |
+| `make_bundle.py` | Makes that file out of Prusa's file of profiles |
 | `make_profile.py` | Makes a configuration for Klipper out of one for Prusa's firmware |
 | `make_multicolor_3mf.py` | Makes a model that is printed with several tools, to try tool changes with |
+
+## The ready-made file
+
+`coreone-indx-klipper.ini` is Prusa's printer profile **Prusa CORE One INDX 8T HF0.4 nozzle** with
+all the changes of this page made. You don't need a command window for it.
+
+1. PrusaSlicer needs Prusa's own profiles for the printer. If the CORE One INDX isn't in your list of
+   printers yet, add it with **Configuration** > **Configuration Wizard**.
+2. Open [coreone-indx-klipper.ini](coreone-indx-klipper.ini) and click the button that downloads the
+   raw file (an arrow, at the top right of the text).
+3. In PrusaSlicer, choose **File** > **Import** > **Import Config Bundle** and open that file.
+
+PrusaSlicer now has the printer **Prusa CORE One INDX 8T HF0.4 nozzle (Klipper)** and has selected
+it. Keep using Prusa's print and filament profiles.
+
+> Tried with PrusaSlicer 2.9.8 from the command line (2026-12-30): with this profile in its
+> configuration folder, PrusaSlicer comes to the same 381 settings as with the configuration that
+> `make_profile.py` makes, and a plate that was sliced with it printed in the simulator.
+> The import in PrusaSlicer's window was tried on a Mac (2026-12-31), with the simulator's copy of
+> the file: it added the printer and the connection to the simulator.
+
+If a new release says that this file or the g-code files have changed, import it again.
+
+The file is a copy of Prusa's settings, from version 2.5.19 of their profiles: PrusaSlicer does
+not let a profile of yours take the rest from Prusa's. When Prusa changes these settings, or when
+one of the g-code files here changes, the copy stays as it was until somebody makes it again:
+
+```
+python3 make_bundle.py "<PrusaSlicer's configuration folder>/vendor/PrusaResearch.ini" coreone-indx-klipper.ini
+```
+
+(**Help** > **Show Configuration Folder** opens that folder.) That takes Prusa's settings but not
+their g-code, which the files here replace: a change of Prusa's to that has to go into those files by
+hand first. A third argument makes the file for another of Prusa's profiles, for example
+`"Prusa CORE One INDX 4T HF0.4 nozzle"`. For the license, see
+[below](#the-source-of-the-sequences-and-their-license).
+
+The [simulator](../simulator/README.md) offers the same file with itself added as the printer to
+send to.
 
 ## By hand, in PrusaSlicer
 
@@ -238,12 +279,13 @@ path: ...
 
 The g-code files here are derived from Prusa Research's profile for the printer: PrusaSlicer's
 "PrusaResearch" settings bundle, version 2.5.18, printer "Prusa CORE One INDX 8T HF0.4 nozzle".
-They are Prusa Research's work with the changes listed above.
+They are Prusa Research's work with the changes listed above. The ready-made profile has the
+settings of version 2.5.19 and the g-code of these files.
 
 That bundle (`PrusaResearch.ini`) is part of PrusaSlicer's source tree
 (`resources/profiles/`), which is distributed under the GNU AGPLv3; the version that has the
 INDX printer is a later one of the same file, which PrusaSlicer downloads from Prusa's settings
 repository, and that repository states no license of its own. The g-code files of this
-directory (`klipper_*.gcode`) and the print that was sliced with them
-(`coreone/test/indx/print_two_tools.gcode`) are passed on under the terms of the
+directory (`klipper_*.gcode`), the ready-made profile (`coreone-indx-klipper.ini`), and the print
+that was sliced with them (`coreone/test/indx/print_two_tools.gcode`) are passed on under the terms of the
 [GNU AGPLv3](LICENSE.AGPL-3.0) on that understanding. The scripts are under the GNU GPLv3, as the rest of this fork.

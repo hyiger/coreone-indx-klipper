@@ -21,7 +21,7 @@ import extension_sim
 import machine_sim
 from hardware import LiveHead, LiveMachine, saved_distances
 from run_bed_test import bed_shape
-from printer import DEMO, initialize, web_config, write_config
+from printer import DEMO, SLICER_FILE, initialize, slicer_bundle, web_config, write_config
 
 DEFAULT = Path.home() / "coreone-sim-data"
 AMBIENT = 25.
@@ -228,6 +228,7 @@ def web_server(args, data):
     folder = data / "comms/web"
     folder.mkdir(exist_ok=True)
     write_config(folder / "nginx.conf", web_config(data, dockside))
+    write_config(folder / SLICER_FILE, slicer_bundle())
     # Something to print from Dockside's Files without a slicer
     gcodes = data / "gcodes"
     if not any(gcodes.iterdir()):
