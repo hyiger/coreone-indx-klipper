@@ -33,6 +33,16 @@ jobs:
         done
         docker exec sim-test simctl ready
         docker exec sim-test python3 coreone/simulator/probe_stall_test.py
+        # Without --web only Moonraker listens, on its own loopback
+        if docker exec sim-test sh -c 'ss -ltn | grep -q ":8080 "'; then
+          echo "port 8080 is open without --web"; exit 1
+        fi
+        # One address for the start page, Dockside and Moonraker, from
+        # outside the container, with a file sent as a slicer sends it
+        docker rm -fv sim-test
+        docker run -d --init --cap-drop ALL --security-opt no-new-privileges \
+          -p 127.0.0.1:17125:8080 --name sim-test coreone-sim:ci --web
+        python3 coreone/simulator/web_test.py
 
   unit:
     name: unit tests and phase-stepping gates

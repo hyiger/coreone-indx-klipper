@@ -1,7 +1,7 @@
 # Build from the repository root for a 64-bit Raspberry Pi.
 FROM debian:trixie-slim AS base
 RUN apt-get update && apt-get install -y --no-install-recommends \
-    python3 python3-numpy python3-scipy ca-certificates libsodium23 iproute2 curl \
+    python3 python3-numpy python3-scipy ca-certificates libsodium23 iproute2 curl nginx \
     && rm -rf /var/lib/apt/lists/*
 ENV OPENBLAS_NUM_THREADS=1 PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1
 WORKDIR /opt/klipper
@@ -25,6 +25,16 @@ ARG REVISION=local
 RUN echo "${REVISION}-INDX-simulator" > klippy/.version \
     && PATH=/opt/klippy/bin:$PATH coreone/simulator/build.sh /opt/build
 
+# Dockside, the touchscreen page, for run.py --web.  The name of a branch takes
+# its newest version at the time of the build; a commit takes that one.
+FROM build AS dockside
+ARG DOCKSIDE_REF=main
+RUN git init -q /opt/dockside-src && cd /opt/dockside-src \
+    && git fetch -q --depth 1 https://github.com/hyiger/dockside.git "$DOCKSIDE_REF" \
+    && git checkout -q FETCH_HEAD \
+    && mkdir /opt/dockside && cp -R app LICENSE /opt/dockside/ \
+    && git rev-parse HEAD > /opt/dockside/REVISION
+
 FROM base
 ARG REVISION=local
 LABEL org.opencontainers.image.title="Core One INDX simulator" \
@@ -39,6 +49,7 @@ COPY --from=build /opt/moon /opt/moon
 COPY --from=build /opt/build/mcu/klipper.elf /opt/build/mcu/
 COPY --from=build /opt/build/gpio_sim.so /opt/build/
 COPY --from=build /opt/klipper/klippy klippy
+COPY --from=dockside /opt/dockside /opt/dockside
 COPY COPYING ./
 COPY coreone/config coreone/config
 COPY coreone/macros coreone/macros
@@ -49,6 +60,8 @@ COPY coreone/simulator coreone/simulator
 ENV PATH="/opt/klipper/coreone/simulator:/opt/klippy/bin:${PATH}" HOME=/home/sim
 USER sim
 VOLUME ["/home/sim/coreone-sim-data"]
+# (the start page, Dockside and Moonraker together, with --web only)
+EXPOSE 8080
 STOPSIGNAL SIGTERM
 HEALTHCHECK --interval=30s --start-period=40s --timeout=10s CMD ["simctl","ready"]
 ENTRYPOINT ["/opt/klippy/bin/python","coreone/simulator/run.py","--build","/opt/build","--moon-python","/opt/moon/bin/python"]

@@ -62,6 +62,8 @@ window and leave it open. This forwards HTTP and WebSocket connections over
 Docker on the Mac's loopback address. It needs no Docker Desktop settings
 change. Stop it with Ctrl-C. Use the browser link below with a local Dockside
 server. The kiosk switch and restore commands apply only on a Pi.
+[One address](#one-address-for-dockside-moonraker-and-a-slicer) below needs
+neither the forward nor a Dockside server.
 
 ### Connect Dockside
 
@@ -132,6 +134,46 @@ networking with Moonraker bound to loopback and trusts local clients.
 Leave the listener on loopback. The container runs as UID 10001 with all
 capabilities dropped. No USB devices, printer directories, Docker socket
 or privileged mode are required.
+
+## One address for Dockside, Moonraker and a slicer
+
+Started with `--web`, the container also serves a start page, Dockside and
+Moonraker together on its port 8080. Publish that port on the computer's own
+loopback address, and a browser or PrusaSlicer on the same computer reaches
+all three at one address. This needs no Dockside server, no checkout of
+Dockside and no `./pi.sh forward`, and the name `localhost` works.
+
+```sh
+docker run -d --init --name coreone-sim --label org.coreone.simulator=1 \
+  -p 127.0.0.1:17125:8080 --cap-drop ALL --security-opt no-new-privileges \
+  --mount type=volume,src=coreone-sim-data,dst=/home/sim/coreone-sim-data \
+  coreone-indx-sim:1.0.0-arm64 --web
+```
+
+| Address | What it is |
+| --- | --- |
+| `http://localhost:17125/` | The start page, with the steps for PrusaSlicer |
+| `http://localhost:17125/dockside/` | Dockside with controls |
+| `http://localhost:17125/dockside/look` | Dockside, to look only |
+| Everything else | Moonraker. In PrusaSlicer, add a physical printer with the host type **Klipper (via Moonraker)** and the host `localhost:17125`. |
+
+`./pi.sh status`, `./pi.sh print FILE`, `./pi.sh stop` and the hardware
+controls below work with this container too. A file list that is empty gets
+`demo-two-tools.gcode`, to print from **Files** in Dockside. To check the
+address from outside the container, run `python3 web_test.py`. Its last step
+starts the demo print; `--no-print` leaves that out.
+
+The image carries the Dockside that was newest when it was built, and
+`/dockside/version` names its commit. Build with
+`--build-arg DOCKSIDE_REF=<commit>` for another one.
+
+Moonraker trusts every caller of this port, as it trusts its own loopback.
+Keep the `127.0.0.1:` in `-p`, so that only this computer reaches it. Only the
+names `localhost`, `127.0.0.1` and `[::1]` get an answer. Never combine
+`--web` with `--network host`: the port would be open to the whole network.
+`./pi.sh start` does not turn it on. While the port is published, a second
+simulator with host networking cannot start on the same computer, because
+Docker holds port 17125.
 
 ## Virtual serial port
 

@@ -38,6 +38,10 @@ copyright notices and per-file license headers are **retained unchanged**; the l
   70 ms).
 - These changes leave the ordinary Linux MCU and physical board builds
   unchanged. No board needs a reflash.
+- **One address for a browser and a slicer (2026-12-30).** Started with
+  `--web`, the simulator's container serves a start page, Dockside and
+  Moonraker on one port (`coreone/simulator/web.conf`, with nginx). No file
+  of Klipper is changed for it.
 
 ## Platform / HAL
 - STM32F427 (xBuddy) + STM32H503 (xBuddy-extension) board support; vendored STM32H5 HAL/CMSIS. — 2026-06

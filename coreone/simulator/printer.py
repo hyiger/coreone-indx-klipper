@@ -15,6 +15,10 @@ import machine_sim
 import run_print_test
 
 PORT = 17125
+# The one address of run.py --web, inside the container (see web.conf)
+WEB_PORT = 8080
+WEB = Path(__file__).resolve().parent / "web"
+DEMO = TESTS / "print_two_tools.gcode"
 COMMON = CORE / "config" / "machine-common.cfg"
 MODEL = CORE / "config" / "machine.cfg"
 MACHINE = "simulator-machine.cfg"
@@ -216,6 +220,18 @@ cors_domains:
 [file_manager]
 enable_object_processing: False
 """ % (port, data / "comms/klippy.sock")
+
+
+def web_config(data, dockside):
+    """The web server of run.py --web: start page, Dockside and Moonraker."""
+    text = Path(__file__).with_name("web.conf").read_text()
+    values = {"RUN": data / "comms/web", "PAGE": WEB, "DOCKSIDE": dockside,
+              "PORT": WEB_PORT, "MOONRAKER": PORT}
+    for key, value in values.items():
+        if re.search(r"""[\s"'$;{}\\]""", str(value)):
+            raise SystemExit("--web needs paths without spaces or quotes: %s" % value)
+        text = text.replace("@%s@" % key, str(value))
+    return text
 
 
 def write_config(path, text):
