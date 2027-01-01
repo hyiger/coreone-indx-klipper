@@ -48,7 +48,7 @@ python3 make_bundle.py "<PrusaSlicer's configuration folder>/vendor/PrusaResearc
 
 (**Help** > **Show Configuration Folder** opens that folder.) A third argument makes the file for
 another of Prusa's profiles, for example `"Prusa CORE One INDX 4T HF0.4 nozzle"`. Prusa's profiles
-come with PrusaSlicer, under the GNU AGPL v3.
+come with PrusaSlicer, under the [GNU AGPL v3](LICENSE.AGPL-3.0).
 
 The [simulator](../simulator/README.md) offers the same file with itself added as the printer to
 send to.
@@ -281,6 +281,6 @@ That bundle (`PrusaResearch.ini`) is part of PrusaSlicer's source tree
 (`resources/profiles/`), which is distributed under the GNU AGPLv3; the version that has the
 INDX printer is a later one of the same file, which PrusaSlicer downloads from Prusa's settings
 repository, and that repository states no license of its own. The g-code files of this
-directory (`klipper_*.gcode`) and the print that was sliced with them
-(`coreone/test/indx/print_two_tools.gcode`) are passed on under the terms of the
+directory (`klipper_*.gcode`), the ready-made profile (`coreone-indx-klipper.ini`), and the print
+that was sliced with them (`coreone/test/indx/print_two_tools.gcode`) are passed on under the terms of the
 [GNU AGPLv3](LICENSE.AGPL-3.0) on that understanding. The scripts are under the GNU GPLv3, as the rest of this fork.
