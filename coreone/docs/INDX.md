@@ -4949,9 +4949,11 @@ set `TMPDIR` to a writable directory on a case-sensitive volume. See the
   **behind the simulated extension board on stock firmware** (`extension_sim.py` queues what
   the sensor streams, as Prusa's board does, and halts when its queue of 512 bytes overflows):
   klippy answers the board's request for the digest as it starts; the sensor streams with
-  nothing moving - for three seconds, where its own word on its pace is taken, and for nine,
-  where the reads show that the simulated sensor's clock is off and give the real pace to
-  half a percent, with a sensor that tells a period and with one that tells a frequency; a
+  nothing moving - for three seconds, where klippy goes by the sensor's own word on its pace
+  or by the reads, as the times of the reads happen to be (`stock_sensor_pace_test.py` checks
+  that choice with reads at set times), and for twelve, where the reads show that the
+  simulated sensor's clock is off and give the real pace to half a percent, with a sensor
+  that tells a period and with one that tells a frequency; a
   frame that the board loses and a board that hands nothing out are errors; a nozzle is
   measured to the same tolerance as with the sensor on Klipper's own CAN port, also with frames
   lost on the way; three tools are calibrated; and after an emergency stop in the middle of a
