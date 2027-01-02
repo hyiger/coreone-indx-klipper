@@ -264,6 +264,9 @@ class Filaments:
         self.out = [False] * self.tools
         # (tools of which that could not be saved)
         self._out_unsaved = set()
+        # adopted[tool]: the print that runs gave it its material, as none was
+        # recorded (the value: what prev_material was). See _check.
+        self._adopted = {}
         # Per-material parameter overrides (M865 / [filaments NAME] sections).
         self.overrides = {}
         # What was saved under OLD_OVR_VAR: the name with '-' for all that is no
@@ -299,7 +302,8 @@ class Filaments:
             desc="List known materials and what is loaded where")
         self.gcode.register_command(
             "FILAMENT_CHECK", self.cmd_FILAMENT_CHECK,
-            desc="Compare the gcode's material against what is loaded (used by PRINT_START)")
+            desc="Compare the material of a g-code file with what is loaded, "
+                 "for a tool of the file (TOOL=, MATERIAL=)")
         self.gcode.register_command(
             "SET_FILAMENT_SPOOL", self.cmd_SET_FILAMENT_SPOOL,
             desc="Set which filament a tool's material is: VENDOR= NAME= "
@@ -684,6 +688,7 @@ class Filaments:
         job can send this, a status as well.)"""
         if state != 'none':
             return
+        self._adopted.clear()
         for tool in range(self.tools):
             if self.out[tool]:
                 self._set(tool, NONE, save=False)
@@ -723,6 +728,7 @@ class Filaments:
             if self.loaded[tool] != NONE:
                 self.prev_material[tool] = self.loaded[tool]
         self.loaded[tool] = name
+        self._adopted.pop(tool, None)
         was_out = self.out[tool]
         self.out[tool] = self._gone[tool] = False
         self.swapped[tool] = swapped
@@ -1157,17 +1163,23 @@ class Filaments:
 
     def cmd_FILAMENT_CHECK(self, gcmd):
         """The gcode-vs-loaded gate -- Prusa's check_correct_filament_type
-        (marlin_print_preview.cpp:241), called from PRINT_START.
+        (marlin_print_preview.cpp:241). The start g-code of coreone/slicer sends it for
+        every tool of a print, before anything is heated.
 
         Three outcomes, chosen so this can never make things worse than not knowing:
-          nothing recorded -> ADOPT the gcode's material and say so. The printer
-              teaches itself on the first print after a swap; no user action needed,
-              and it is strictly more information than we had before.
+          never recorded   -> ADOPT the gcode's material and say so. No user action
+              needed, and it is strictly more information than we had before: what
+              cleans the nozzle for the mesh goes by it. (Recorded and then taken out
+              is another case: refused, see _check.)
           match            -> silent.
           mismatch         -> ABORT by default (this is the whole point: PETG gcode
-              on loaded PLA). ON_MISMATCH=WARN downgrades it.
+              on loaded PLA). ON_MISMATCH=WARN downgrades it, and so does somebody
+              who was asked before the print (INDX_ALLOW_FILAMENT).
+        TOOL= is the tool of the file, as the T of M862.1: the one that prints for it
+        (M863) is looked at. The one that a spool join adds is not: that one is looked
+        at when it takes over (indx_tool_mapping.py).
         """
-        tool = self._resolve_tool(gcmd)
+        tool = self._tool_of_file(gcmd)
         # Applied after the check, NOT here: _set() drops a stale MVS when the material
         # changes, so recording it first would let the adopt path wipe it. And a file that
         # is refused says nothing of the filament that stays loaded: its MVS is not that
@@ -1177,6 +1189,43 @@ class Filaments:
         if mvs is not None:
             self.mvs[tool] = mvs
 
+    def _tool_of_file(self, gcmd):
+        """The tool of the printer that prints for TOOL=, a tool of the g-code"""
+        tool = self._resolve_tool(gcmd)
+        changer = self.printer.lookup_object('indx_toolchanger', None)
+        if changer is None or gcmd.get('TOOL', None) is None:
+            return tool
+        # (the end of the print before may not have been seen yet: what was set
+        # for that one, or adopted in it, is not of this one)
+        changer.current_job()
+        tool = changer._map_tool(tool)
+        if tool >= self.tools:
+            raise gcmd.error("[filaments] has no tool %d" % (tool,))
+        return tool
+
+    def _is_allowed(self, tool, want, have):
+        """Whether somebody was asked before this print, and wants it all the same"""
+        mapping = self.printer.lookup_object('indx_tool_mapping', None)
+        return (mapping is not None
+                and mapping.is_filament_allowed(tool, want, have))
+
+    def _refuse(self, gcmd, msg):
+        """An error for a file that is not printed. What it told of its other tools
+        until now goes with it: nobody has said that they have that material."""
+        for tool, prev in list(self._adopted.items()):
+            name = self.loaded[tool]
+            try:
+                self._set(tool, NONE)
+            except self.printer.command_error:
+                # (it stays as it is saved)
+                logging.exception("filaments: tool %d not cleared", tool)
+                continue
+            self.prev_material[tool] = prev
+            gcmd.respond_info("The print doesn't start, so the material of tool "
+                              "%d ('%s', from the g-code) was cleared again."
+                              % (tool, name))
+        raise gcmd.error(msg)
+
     def _check(self, gcmd, tool):
         raw = gcmd.get('MATERIAL', None)
         if raw is None:
@@ -1184,8 +1233,12 @@ class Filaments:
         want, _ = self._normalise(raw)
         if want == NONE:
             return
-        policy = gcmd.get('ON_MISMATCH', 'ABORT').upper()
         have = self.loaded[tool]
+        anyway = None
+        if gcmd.get('ON_MISMATCH', 'ABORT').upper() == 'WARN':
+            anyway = "ON_MISMATCH=WARN"
+        elif self._is_allowed(tool, want, have):
+            anyway = "INDX_ALLOW_FILAMENT"
         if have == NONE:
             # TWO DIFFERENT KINDS OF "NOTHING RECORDED", and conflating them was a real
             # hole (caught in review by the slicer chat, 2026-08-30):
@@ -1208,21 +1261,26 @@ class Filaments:
                 msg = ("FILAMENT UNKNOWN on tool %d: its filament was "
                        "changed, but the printer wasn't told what was loaded. "
                        "The g-code is sliced for %s. If that's what you "
-                       "loaded, run SET_FILAMENT TYPE=%s, then start the "
-                       "print again."
-                       % (tool, want, want))
-                if policy == 'WARN':
+                       "loaded, run SET_FILAMENT TOOL=%d TYPE=%s, then start "
+                       "the print again."
+                       % (tool, want, tool, want))
+                if anyway is not None:
                     self._set(tool, want)
-                    gcmd.respond_info(msg + "  [ON_MISMATCH=WARN: using it "
-                                      "anyway]")
+                    gcmd.respond_info(msg + "  [%s: using it anyway]"
+                                      % (anyway,))
                     return
-                raise gcmd.error(msg)
+                self._refuse(gcmd, msg)
+            prev = self.prev_material[tool]
             self._set(tool, want)
+            if self.printer.lookup_object('indx_toolchanger', None) is not None:
+                # (without one there is one tool, and nothing tells when a
+                # print is over)
+                self._adopted[tool] = prev
             gcmd.respond_info(
                 "Filament: no material was recorded for tool %d, so '%s' was "
                 "taken from the g-code. If that's wrong, cancel the print and "
-                "run SET_FILAMENT TYPE=<material>."
-                % (tool, want))
+                "run SET_FILAMENT TOOL=%d TYPE=<material>."
+                % (tool, want, tool))
             return
         if have == want:
             return
@@ -1235,13 +1293,13 @@ class Filaments:
                               "print continues." % (want, have))
             return
         msg = ("FILAMENT MISMATCH on tool %d: the g-code was sliced for %s, "
-               "but %s is loaded. Load %s (or run SET_FILAMENT TYPE=%s if the "
-               "printer is wrong), then start the print again."
-               % (tool, want, have, want, want))
-        if policy == 'WARN':
-            gcmd.respond_info(msg + "  [ON_MISMATCH=WARN: continuing anyway]")
+               "but %s is loaded. Load %s (or run SET_FILAMENT TOOL=%d TYPE=%s "
+               "if the printer is wrong), then start the print again."
+               % (tool, want, have, want, tool, want))
+        if anyway is not None:
+            gcmd.respond_info(msg + "  [%s: continuing anyway]" % (anyway,))
             return
-        raise gcmd.error(msg)
+        self._refuse(gcmd, msg)
 
     # --- Prusa M865 compatibility ---------------------------------------------------
     def cmd_M865(self, gcmd):

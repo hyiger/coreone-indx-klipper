@@ -130,6 +130,7 @@ def start(varfile, tools=8, sections={}, extruder=290., bed=120.):
     f.sensors = [None] * tools
     f.out, f._gone = [False] * tools, [False] * tools
     f._out_unsaved = set()
+    f._adopted = {}
     for name, func in (('SET_FILAMENT', f.cmd_SET_FILAMENT),
                        ('SET_FILAMENT_SPOOL', f.cmd_SET_FILAMENT_SPOOL),
                        ('CLEAR_FILAMENT', f.cmd_CLEAR_FILAMENT),

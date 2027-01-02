@@ -67,6 +67,13 @@ M141 S20 ; set chamber temperature
 M862.1 T0 P0.4 A0 F1
 M862.1 T1 P0.4 A0 F1
 
+; The filament that each tool of the print was sliced for.  The section
+; filaments of the printer configuration holds it against what the tool
+; that prints for it has, and a file for another one ends here, before
+; anything is heated or moved; without that section the lines do nothing.
+FILAMENT_CHECK TOOL=0 MATERIAL="PLA"
+FILAMENT_CHECK TOOL=1 MATERIAL="PLA"
+
 ; How many layers the print has, for the print status of Klipper (what
 ; Mainsail shows, and what its "pause at layer" goes by).  The first
 ; layer is told at the end of this g-code, the others by the g-code of a

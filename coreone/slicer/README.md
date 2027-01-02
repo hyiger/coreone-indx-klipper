@@ -185,6 +185,15 @@ They are Prusa's, step for step, with these differences:
   is heated, and a tool whose nozzle was changed since its offsets were measured is told.
   Without that section the lines do nothing. See "The nozzle of each tool" in
   `coreone/docs/INDX.md`.
+- **`FILAMENT_CHECK`, the check of the filaments**, is this fork's. The start g-code names the
+  filament type of each tool that the print uses (`FILAMENT_CHECK TOOL=0 MATERIAL="PCTG"`), and a
+  tool that is recorded with another material ends the print before anything is heated or moved.
+  Without it, a file that is printed straight from PrusaSlicer ("Upload and Print") is only found out
+  by its extrusion: a screen that compares the materials before a start never gets to ask. It needs
+  the `[filaments]` section of the printer configuration (`printer.cfg` of `coreone/config` has it);
+  without that section the lines do nothing. Files that are already sliced don't have the lines:
+  slice them again with the new profile. See "The filament that a file was sliced for" in
+  `coreone/docs/INDX.md`.
 - **`M574` and `M573 R` are Prusa's, and here they do something**: with
   `[indx_pressure_advance]` in the printer configuration (`machine.cfg` has it) the pressure
   advance of every tool of a print is measured with the load cell, in the waste bin, when the

@@ -128,7 +128,8 @@ TABLE = (
     # (What a screen sends to tidy up after one print may come when the next
     # one runs.  SAVE_CONFIG restarts klippy; RESTART and FIRMWARE_RESTART
     # are for a printer that is stuck, and always run)
-    (OWN, (), "M863 INDX_TOOL_MAPPING M84 M18 SET_STEPPER_ENABLE"
+    (OWN, (), "M863 INDX_TOOL_MAPPING INDX_ALLOW_FILAMENT M84 M18"
+     " SET_STEPPER_ENABLE"
      " SDCARD_RESET_FILE SAVE_CONFIG"),
     # They end something: always, whatever else goes on
     (FREE, (), "_LOAD_FILAMENT_ABORT _CHANGE_FILAMENT_ABORT _CHANGE_ALL_ABORT"
