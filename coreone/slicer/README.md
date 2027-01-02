@@ -1,7 +1,7 @@
 # A PrusaSlicer profile for a Core One with INDX on Klipper
 
-> Tried in the simulator (`coreone/test/indx/run_print_test.py`) and on the first printer, with PLA
-> only: a Benchy cut into a checkerboard of four tools (2026-12-13, 886 tool changes, 5 h 41 min at
+> Tried in the simulator (`coreone/test/indx/run_print_test.py`) and on the first printer, with
+> PLA: a Benchy cut into a checkerboard of four tools (2026-12-13, 886 tool changes, 5 h 41 min at
 > 50 mm/s and 500 mm/s², no fault), and prints with all eight tools and 97 tool changes at the limits
 > of the profile, 350 mm/s and 7000 mm/s², in about 35 minutes each.
 

@@ -32,7 +32,7 @@ isn't theirs.
 - the printer's own network connection (the Raspberry Pi has its own)
 
 **What has been printed so far:** PLA, with up to eight tools and up to 886 tool changes in one
-print, all on one printer. PETG, TPU, and other materials haven't been tried.
+print, all on one printer. It has printed TPU too. PETG and other materials haven't been tried.
 
 ## Before you start
 
@@ -360,8 +360,8 @@ has more. Only its part about the Core One with INDX applies to this printer.
    Choose the material and follow the questions. At the end the printer asks whether filament came
    out of the nozzle. Answer **Yes** only if you saw it. If nothing came out, push the filament in
    further and press **Feed again**.
-2. **Slice something small** in PLA that uses one tool, and send it. PLA is the only material that has
-   been printed so far.
+2. **Slice something small** in PLA that uses one tool, and send it. The prints that
+   this guide is based on were in PLA.
 3. **Watch the whole print.** Also watch the first tool change of your first print with two tools.
 
 [Dockside's tutorial](https://github.com/hyiger/dockside/blob/main/docs/TUTORIAL.md) shows everyday

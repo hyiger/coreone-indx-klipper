@@ -5,14 +5,14 @@ way Prusa's firmware does, and the head keeps running its **stock Prusa firmware
 
 > ⚠ **One printer runs this, since 2026-12-10**: a Core One with INDX and eight tools, its
 > extension board on Prusa's stock firmware. It homes, calibrates its docks and its tool offsets,
-> changes tools and prints from PrusaSlicer — in PLA only. The longest print had four tools and 886
-> tool changes, none failed, at 50 mm/s and 500 mm/s² (2026-12-13); prints with all eight tools ran
-> at 350 mm/s and 7000 mm/s² since then. On 2026-12-18 it ran the guided self-test, the heater test
-> and all nine steps of the guided calibration from its own screen. The last column of the table says
-> what has run there. Everything else has only run against a simulated head and machine (below) and
-> is checked against Prusa's own sources. What one printer shows is not what another
-> one does: read [Not yet verified on hardware](#not-yet-verified-on-hardware) before powering a
-> head with this.
+> changes tools and prints from PrusaSlicer. The longest print, in PLA, had four tools and 886 tool
+> changes, none failed, at 50 mm/s and 500 mm/s² (2026-12-13); prints with all eight tools, also in
+> PLA, ran at 350 mm/s and 7000 mm/s² since then. It has printed TPU too. On 2026-12-18 it ran the
+> guided self-test, the heater test and all nine steps of the guided calibration from its own
+> screen. The last column of the table says what has run there. Everything else has only run
+> against a simulated head and machine (below) and is checked against Prusa's own sources. What one
+> printer shows is not what another one does: read
+> [Not yet verified on hardware](#not-yet-verified-on-hardware) before powering a head with this.
 
 ## What works
 
@@ -3788,9 +3788,9 @@ nozzle before its mesh and for the retraction at the end of a print.
 
 > On the first printer: boxes and a checkerboard block with two tools, and a Benchy with four (886
 > tool changes, 5 h 41 min, no fault) at 50 mm/s and 500 mm/s² (2026-12-11 to 13); since then prints
-> with up to eight tools at the 350 mm/s and 7000 mm/s² of the profile. All of it PLA. See
-> `coreone/slicer/README.md`. `run_print_test.py` prints a file that PrusaSlicer made with the
-> profile of `coreone/slicer` on the simulated machine.
+> with up to eight tools at the 350 mm/s and 7000 mm/s² of the profile. All of these in PLA; the
+> printer has printed TPU too. See `coreone/slicer/README.md`. `run_print_test.py` prints a file
+> that PrusaSlicer made with the profile of `coreone/slicer` on the simulated machine.
 
 Prusa's profile for the printer is written for Prusa's firmware. Klipper answers a command that
 it does not know with "Unknown command" and goes on, and takes some of what it does know for
@@ -5282,8 +5282,8 @@ Of the filament sensors:
 Of printing from PrusaSlicer, the first printer has printed PLA with up to eight tools, at the
 speeds of the profile as well (see [Printing from PrusaSlicer](#printing-from-prusaslicer)). The
 simulated print shows that klippy takes the file and that the nozzles end up where the file
-sends them, not that plastic sticks. Open on any other printer, and on this one with other
-materials:
+sends them, not that plastic sticks. This printer has printed TPU too, with nothing noted about
+it. Open on any other printer, and on this one with materials other than PLA:
 
 - **The start**: Z homed and the bed probed with a nozzle that has old filament on it; how
   long the bed and the nozzle take; the prime in the bin.
