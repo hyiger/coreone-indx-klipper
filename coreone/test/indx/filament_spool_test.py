@@ -17,7 +17,7 @@ sys.path.insert(0, os.path.join(REPO_DIR, "klippy"))
 sys.path.insert(0, TEST_DIR)
 import gcode as klippy_gcode
 from extras import filaments as fm
-from extras import indx_chamber_vent
+from extras import indx_chamber_vent, indx_nozzle_cleaner
 from extras import save_variables as sv_module
 import print_job_test
 
@@ -714,6 +714,8 @@ def test_materials(varfile):
             ("PLA", 215, False), ("FLEX", 240, True), ("TPU", 240, True),
             ("NYLON", 285, False), ("WOOD", 200, False),
             ("PETG-CF", 230, False), ("PLA+", 215, False),
+            ("PCTG", 260, False), ("pctg", 260, False),
+            ("PCTG-CF", 260, False),
             ("PA6-CF", 285, False), ("PC-CF", 275, False),
             ("FLEX-85A", 240, True), ("TPU-95A", 240, True),
             ("TPE85", 240, True), ("NYLON-CF", 285, False),
@@ -724,7 +726,7 @@ def test_materials(varfile):
               "%s may be loaded, at %d C, flexible: %s"
               % (name, p['nozzle'], p['is_flexible']))
     # Another material, whatever its name begins with
-    for name in ("PCTG", "PPS", "PPS-CF", "PAHT-CF", "PLABLEND", "TPUX",
+    for name in ("PCTGX", "PPS", "PPS-CF", "PAHT-CF", "PLABLEND", "TPUX",
                  "NYLONX-CF", "EXAMPLE", "WOODY", "WOOD-CF"):
         msg = refusal(name) or ""
         check(msg == "LOAD_FILAMENT FILAMENT=%s: not a material in"
@@ -736,14 +738,14 @@ def test_materials(varfile):
         check("not a valid material name" in (refusal(name) or ""),
               "'%s' is refused" % (name,))
     # What was typed, and whose name it is
-    check(refusal("PCTG", " COMMAND=CHANGE_ALL TOOL=3").startswith(
-        "CHANGE_ALL: tool 3 has 'PCTG', which is not a material in"
+    check(refusal("PPS", " COMMAND=CHANGE_ALL TOOL=3").startswith(
+        "CHANGE_ALL: tool 3 has 'PPS', which is not a material in"
         " [filaments]. Choose one from LIST_FILAMENTS"),
         "the material that a tool has")
     # With a section of its own it is one
-    f.overrides['PCTG'] = {'nozzle': 255}
-    check(refusal("PCTG") is None and f.params("PCTG")['nozzle'] == 255,
-          "PCTG with a section of its own")
+    f.overrides['PPS'] = {'nozzle': 285}
+    check(refusal("PPS") is None and f.params("PPS")['nozzle'] == 285,
+          "PPS with a section of its own")
     # A section goes before the material that an alias stands for
     f.overrides['TPU-95A'] = {'nozzle': 225}
     p = f.params("TPU-95A")
@@ -754,15 +756,16 @@ def test_materials(varfile):
     check(said == ["Tool 2: 'EXAMPLE' was saved, but it isn't a known"
                    " material, so the printer has no temperatures for it."
                    " Add [filaments EXAMPLE], or set them with M865. Known:"
-                   " ABS, ASA, FLEX, HIPS, PA, PC, PETG, PLA, PP, PVB"],
+                   " ABS, ASA, FLEX, HIPS, PA, PC, PCTG, PETG, PLA, PP,"
+                   " PVB"],
           "SET_FILAMENT of a name that is not known: %s" % (said,))
     said = gcode.run('SET_FILAMENT TOOL=2 TYPE=TPU-95A').said
     check("(parameters from FLEX)" in said[-1], "SET_FILAMENT TPU-95A")
 
 # A name that begins like a preset and goes on with a letter is another
 # material for all that goes by its parameters, as it is for a load (#563:
-# PCTG was PC, with the chamber and the filtration of PC, and PPS and PPA
-# were PP).  What a print of it wants of the chamber vent is asked of the
+# PCTG, which was not in the table then, was PC, with the chamber and the
+# filtration of PC, and PPS and PPA were PP).  What a print of it wants of the chamber vent is asked of the
 # real klippy/extras/indx_chamber_vent.py.
 def test_names_that_begin_like_a_preset(varfile):
     f, gcode = start(varfile)
@@ -777,7 +780,7 @@ def test_names_that_begin_like_a_preset(varfile):
           and wanted("PC-CF") == ('closed', 75)
           and wanted("PP-GF") == ('closed', 60),
           "the chamber vent for a print of PETG, of PC and of their variants")
-    for name, preset in (("PCTG", "PC"), ("PPS", "PP"), ("PPA", "PP"),
+    for name, preset in (("PCTGX", "PCTG"), ("PPS", "PP"), ("PPA", "PP"),
                          ("PAHT", "PA"), ("PLABLEND", "PLA")):
         p = f.params(name)
         check(f.base_preset(name) is None and not f.known(name)
@@ -786,30 +789,81 @@ def test_names_that_begin_like_a_preset(varfile):
               " filtration %s, and the vent for a print of it %s"
               % (name, preset, f.base_preset(name), p['nozzle'], p['bed'],
                  p['chamber_target'], p['filtration'], wanted(name)))
-    said = gcode.run('SET_FILAMENT TOOL=2 TYPE=PCTG').said
+    said = gcode.run('SET_FILAMENT TOOL=2 TYPE=PPS').said
     check("isn't a known material" in said[-1]
           and "parameters from" not in said[-1],
-          "SET_FILAMENT of PCTG: %s" % (said,))
-    # (a file that was sliced for it is no file for a tool with PC)
-    gcode.run('SET_FILAMENT TOOL=3 TYPE=PC')
-    msg = fails(gcode, 'FILAMENT_CHECK TOOL=3 MATERIAL=PCTG') or ""
+          "SET_FILAMENT of PPS: %s" % (said,))
+    # (a file that was sliced for it is no file for a tool with PP)
+    gcode.run('SET_FILAMENT TOOL=3 TYPE=PP')
+    msg = fails(gcode, 'FILAMENT_CHECK TOOL=3 MATERIAL=PPS') or ""
     check(msg.startswith("FILAMENT MISMATCH on tool 3"),
-          "a file for PCTG with PC in the tool: %s" % (msg,))
+          "a file for PPS with PP in the tool: %s" % (msg,))
     # A section of its own has what it says and the defaults for the rest,
     # and nothing of the preset
-    f.overrides['PCTG'] = {'nozzle': 255, 'bed': 85}
-    p = f.params("PCTG")
-    check(f.known("PCTG") and f.base_preset("PCTG") is None
-          and p == dict(fm.FIELDS, nozzle=255, bed=85)
-          and wanted("PCTG") == (None, None),
-          "[filaments PCTG] with nozzle and bed: preheat %s, heat break %s,"
+    f.overrides['PPS'] = {'nozzle': 285, 'bed': 105}
+    p = f.params("PPS")
+    check(f.known("PPS") and f.base_preset("PPS") is None
+          and p == dict(fm.FIELDS, nozzle=285, bed=105)
+          and wanted("PPS") == (None, None),
+          "[filaments PPS] with nozzle and bed: preheat %s, heat break %s,"
           " chamber %s to %s, filtration %s, and the vent %s"
           % (p['preheat'], p['heatbreak'], p['chamber_min'],
-             p['chamber_target'], p['filtration'], wanted("PCTG")))
-    f.overrides['PCTG']['chamber_target'] = 35
-    check(wanted("PCTG") == ('open', 35),
-          "[filaments PCTG] with a chamber temperature: %s"
-          % (wanted("PCTG"),))
+             p['chamber_target'], p['filtration'], wanted("PPS")))
+    f.overrides['PPS']['chamber_target'] = 55
+    check(wanted("PPS") == ('closed', 55),
+          "[filaments PPS] with a chamber temperature: %s"
+          % (wanted("PPS"),))
+
+# PCTG is a material of its own: neither PC, whose name it begins with, nor
+# PETG, as which it was loaded while it was not in the table.  What cleans
+# its nozzle before a mesh is asked of the real indx_nozzle_cleaner.py.
+def test_pctg(varfile):
+    f, gcode = start(varfile)
+    said = gcode.run('SET_FILAMENT TOOL=2 TYPE=PCTG').said
+    check(said == ["Tool 2: PCTG -- nozzle 260C, bed 85C, probe 170C,"
+                   " chamber 40C"], "SET_FILAMENT of PCTG: %s" % (said,))
+    p = f.params("PCTG")
+    check(f.base_preset("PCTG") == "PCTG"
+          and f.base_preset("PCTG-CF") == "PCTG"
+          and f.base_preset("PC-CF") == "PC"
+          and not (p['filtration'] or p['abrasive'] or p['is_flexible']),
+          "whose parameters PCTG has: %s" % (p,))
+    for other in ("PC", "PETG"):
+        check(not f.is_same("PCTG", other) and not f.is_same(other, "PCTG"),
+              "PCTG is not %s" % (other,))
+    # A file for it, and one for another, and the other way round
+    fails_on = lambda tool, material: fails(
+        gcode, 'FILAMENT_CHECK TOOL=%d MATERIAL=%s' % (tool, material))
+    check(fails_on(2, "PCTG") is None, "a file for PCTG with PCTG")
+    for tool, other in ((3, "PETG"), (4, "PC")):
+        gcode.run('SET_FILAMENT TOOL=%d TYPE=%s' % (tool, other))
+        for msg in (fails_on(tool, "PCTG"), fails_on(2, other)):
+            check((msg or "").startswith("FILAMENT MISMATCH on tool"),
+                  "PCTG and %s: %s" % (other, msg))
+    class FakePrinter:
+        def lookup_object(self, name, default=None):
+            return f if name == 'filaments' else default
+        def get_reactor(self):
+            return self
+        def monotonic(self):
+            return 0.
+    # The vent opens for it (a chamber of 40 C), and is closed with PC
+    vent = object.__new__(indx_chamber_vent.IndxChamberVent)
+    vent.printer, vent.max_open_temp = FakePrinter(), 45.
+    check(vent._wanted_state(["PCTG"]) == ('open', 40)
+          and vent._wanted_state(["PCTG", "PC"]) == ('closed', 75),
+          "the vent for PCTG: %s" % (vent._wanted_state(["PCTG"]),))
+    # Its nozzle is cleaned at its own temperature, not at the default one
+    cleaner = object.__new__(indx_nozzle_cleaner.IndxNozzleCleaner)
+    cleaner.printer = cleaner.reactor = FakePrinter()
+    got = cleaner._filament_params(2)
+    check(got is not None and (got['nozzle'], got['preheat']) == (260, 170),
+          "what the nozzle cleaner knows of PCTG: %s" % (got,))
+    # A section that an owner has for it goes before the table
+    f.overrides['PCTG'] = {'nozzle': 255}
+    p = f.params("PCTG")
+    check((p['nozzle'], p['bed'], p['chamber_target']) == (255, 85, 40),
+          "[filaments PCTG] with a nozzle temperature: %s" % (p,))
 
 # A disk that is full, or that fails in the middle of a write (some tell it
 # only when the file is closed): an error, and what was saved before is still
@@ -1155,6 +1209,7 @@ def main():
     test_refused(os.path.join(tmp, "refused.cfg"))
     test_materials(os.path.join(tmp, "materials.cfg"))
     test_names_that_begin_like_a_preset(os.path.join(tmp, "begin.cfg"))
+    test_pctg(os.path.join(tmp, "pctg.cfg"))
     test_failed_write(os.path.join(tmp, "write.cfg"))
     test_failed_records(os.path.join(tmp, "records.cfg"))
     test_removal_not_saved(os.path.join(tmp, "not_saved.cfg"))

@@ -1274,7 +1274,7 @@ its question for the vendor or the color, the prompt then says which filament th
 **Load** loads it as if it was chosen by hand: a scan alone never moves or heats anything. **Another spool**
 goes back to the materials. A spool of the inventory is noted with its number. For one that is not in
 it, the tool gets the type, vendor, name and color of the tag and no spool, and nothing is added to
-the inventory. A material that `[filaments]` does not know (PCTG, say) is asked for, and the tool gets
+the inventory. A material that `[filaments]` does not know (PVA, say) is asked for, and the tool gets
 that material with the scanned spool. A tag that cannot be read, or that is no OpenPrintTag, is
 said so, and the materials stay. Each scan takes the place of the one before, and the **Load** of an
 earlier one is refused. With filament in two tools the scan is for the one that is asked about when the
@@ -1573,12 +1573,12 @@ nozzle), and `SET_FILAMENT` without `TOOL=` is for that tool. With an empty head
 `[filaments NAME]` sections). They also take a preset, or one of those four, with more behind it
 that does not begin with a letter: `PETG-CF`, `PLA+`, `PA6-CF`, `FLEX-85A`, `TPU-95A`. Such a name
 is noted as it is written and has the temperatures and speeds of the material it begins with, so
-`TPU-95A` is a flexible filament. A name that goes on with a letter is another material (`PCTG` is
-not `PC`, `PAHT` is not `PA`): it is refused until it has a `[filaments NAME]` section of its own.
+`TPU-95A` is a flexible filament. A name that goes on with a letter is another material (`PAHT`
+is not `PA`): it is refused until it has a `[filaments NAME]` section of its own.
 Such a section has the values that it gives and the defaults for the rest (no chamber temperature,
 no filtration), and nothing of the material that its name begins with. Without one the printer
-knows nothing about the material: a print with `PCTG` leaves the chamber vent as it is, and a file
-that was sliced for `PCTG` is not one for a tool with `PC`. A name with a blank after its preset,
+knows nothing about the material: a print with `PAHT` leaves the chamber vent as it is, and a file
+that was sliced for `PAHT` is not one for a tool with `PA`. A name with a blank after its preset,
 or with nothing between the two, is another material as well: `PC Blend` is noted without its
 blank, as `PCBLEND`, and that and `PETGCF` no longer have the values of `PC` and of `PETG`. Write
 `PC-BLEND` and `PETG-CF`. For a tool that has such a name saved from an earlier version, run
@@ -1588,6 +1588,13 @@ temperatures for it, and a print of a file that was sliced for `PC` stops at its
 change without `FILAMENT=` gives a tool the material that it has. If that is one that cannot be
 loaded (`SET_FILAMENT` notes any name), the change asks for `FILAMENT=`. All of this is checked, for
 every tool of a `CHANGE_ALL`, before anything is picked, unloaded or noted.
+
+**PCTG** is a preset of its own, and neither `PC` nor `PETG`: nozzle 260 °C, 170 °C for probing, bed
+85 °C, chamber 40 °C (so a print opens the chamber vent), no filtration. Prusa's firmware has no such
+preset. These are the values of Prusa's PrusaSlicer profiles for the PCTG of 3D-Fuel, Spectrum and
+Fiberlogy on a Core One; where they differ (bed 80 to 90 °C, nozzle 260 to 265 °C) a
+`[filaments PCTG]` section or `M865 S"PCTG"` sets those of your spool, and the rest stays. Simulated
+only.
 
 `M865 S"<name>" T<nozzle> P<preheat> B<bed>` sets the temperatures of a material and keeps them, under
 the name as it is written (`PLA+` is neither `PLA` nor `PLA-CF`); `M865 S"<name>" R` goes back to the
@@ -1610,10 +1617,12 @@ that the print uses, after the nozzles are checked and before anything is heated
   [tool mapping](#tool-mapping-and-spool-join) the tool that prints for it is looked at, and the message
   names that one. The tool of a spool join is looked at when it takes over.
 - A material that the printer has no temperatures for is compared by its name. `LOAD_FILAMENT` refuses
-  `PCTG` without a `[filaments PCTG]` section. A tool with PCTG that was loaded as `PETG` for that reason
-  is refused for a file that was sliced for `PCTG`. Add the section and load it as `PCTG`. Or run
-  `SET_FILAMENT TOOL=<n> TYPE=PCTG` after the load: that forgets which spool is in the tool, and the
+  `PVA` without a `[filaments PVA]` section. A tool with PVA that was loaded as another material for that
+  reason is refused for a file that was sliced for `PVA`. Add the section and load it as `PVA`. Or run
+  `SET_FILAMENT TOOL=<n> TYPE=PVA` after the load: that forgets which spool is in the tool, and the
   nozzle is cleaned at `default_cleaning_temp` before the mesh, as the printer has no temperature for it.
+- `PCTG` was such a material until 2027-01. A tool with PCTG that was loaded as `PETG` then is still
+  recorded so: run `SET_FILAMENT TOOL=<n> TYPE=PCTG` once, and choose its spool again.
 - `INDX_ALLOW_FILAMENT TOOL=<n> MATERIAL="<material of the file>"`, sent before the print, lets it go on all
   the same. It is for a screen that has asked ("Print anyway"). `TOOL` is the tool of the printer here. It
   holds for the next print only, for that material, and as long as the tool has the filament that it had

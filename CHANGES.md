@@ -5359,6 +5359,22 @@ copyright notices and per-file license headers are **retained unchanged**; the l
   then its "Print anyway" is refused for a newly sliced file. New `start_filament_test.py`, and
   `test_wrong_filament` in `run_print_test.py`. — 2027-01-01
 
+- **PCTG is a material of the printer (host-side, no reflash; ⚠ SIMULATED ONLY).** `LOAD_FILAMENT`
+  refused it without a `[filaments PCTG]` section, so it was loaded as PETG, and a file that was sliced
+  for PCTG is refused on such a tool now that the start g-code asks. And a tool that was recorded as PCTG
+  had no temperatures: its nozzle was cleaned at `default_cleaning_temp`. It is in the table of
+  `filaments.py`: nozzle 260, probing 170, bed 85, chamber 40, `mvs` 10. Prusa's firmware has no PCTG, so
+  these are from Prusa's PrusaSlicer profiles for it (PrusaResearch 2.5.20, `@COREONE`), and the heat
+  break and the limits of the chamber, which no profile has, are those of PETG; the comment at the table
+  says which is which. The printer's own screen offers it, when filament is pushed in and when a scanned
+  material has no settings (`autoload.cfg`). A print with PCTG opens the chamber vent, where it left it as
+  it was. The thermal model of the hotend took PCTG for PC by its first two letters, and PPS for PP
+  (`indx_hotend_model.py`): a name that goes on with a letter is another material there too, with the
+  value that Prusa's firmware has for a filament that it does not know. ⚠ A `[filaments PCTG]` section of
+  your own still goes first, but what it leaves out now comes from the table and not from the defaults
+  (chamber 40 instead of none, for example). ⚠ A tool with PCTG that is recorded as PETG stays so: run
+  `SET_FILAMENT TOOL=<n> TYPE=PCTG`. `filament_spool_test.py`: `test_pctg`. — 2027-01-01
+
 - **Paused-job SD guard** — loading a new print file over a **paused** job is now refused on both
   klippy load paths (`SDCARD_PRINT_FILE` and `M23`) through a shared `_check_can_load`, which
   allowlists `standby | complete | cancelled` (fails *closed* on an unknown or future state). Upstream

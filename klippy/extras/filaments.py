@@ -52,6 +52,7 @@
 import logging, re
 
 # --- Prusa's preset table, ported verbatim from src/common/filament.cpp ------------
+# (but for PCTG and for `preheat`, see below)
 # Its own comment: "These temperatures correspond to slicer defaults for MBL."
 #
 # ONE DELIBERATE DIVERGENCE -- `preheat`. Prusa's FilamentTypeParameters defaults
@@ -61,6 +62,20 @@ import logging, re
 # PLA oozes onto the loadcell. The values below reproduce our existing rule exactly
 # (170 if nozzle >= 240 else 150), which also happens to agree with Prusa on the two
 # materials Prusa pins by hand. Do not "fix" these to 170 without re-testing the mesh.
+#
+# PCTG is NOT in Prusa's table: their firmware has no such preset. Its numbers are those
+# of Prusa's PrusaSlicer profiles for it (PrusaResearch.ini 2.5.20, '3D-Fuel Pro PCTG',
+# 'Spectrum PCTG' and 'Fiberlogy PCTG', each '@COREONE'), and where a profile has no such
+# number, those of PETG above:
+#   nozzle 260         temperature: 260, 260 and 265
+#   preheat 170        probe_temp of the start g-code of 'CORE One INDX' (and our rule)
+#   bed 85             first_layer_bed_temperature: 80, 85 and 90
+#   chamber_target 40  chamber_temperature: 40 in all three
+#   mvs 10             filament_max_volumetric_speed, 0.4 nozzle: 10, 12 and 12
+#   heatbreak 60       as PETG: the profiles give both the same (M142 S36)
+#   chamber_min, _max  as PETG: no profile has a limit (chamber_minimal_temperature 0)
+# No profile of them is abrasive, and the profiles say nothing of filtration: off, as
+# for PETG.
 #
 # `mvs` is NOT from Prusa's table -- it is our own fallback max volumetric speed,
 # used to bound the LOAD_FILAMENT purge rate when the slicer does not send MVS=.
@@ -72,6 +87,8 @@ PRESETS = {
                  chamber_min=15, chamber_max=38, chamber_target=20),
     'PETG': dict(nozzle=230, preheat=150, bed=85,  heatbreak=60, mvs=12.,
                  chamber_min=15, chamber_max=45, chamber_target=30),
+    'PCTG': dict(nozzle=260, preheat=170, bed=85,  heatbreak=60, mvs=10.,
+                 chamber_min=15, chamber_max=45, chamber_target=40),
     'ASA':  dict(nozzle=260, preheat=170, bed=100, heatbreak=65, mvs=12.,
                  chamber_min=40, chamber_max=75, chamber_target=70, filtration=True),
     'PC':   dict(nozzle=275, preheat=170, bed=100, heatbreak=65, mvs=12.,

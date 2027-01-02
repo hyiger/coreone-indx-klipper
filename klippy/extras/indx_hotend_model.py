@@ -34,9 +34,13 @@ UNKNOWN_FILAMENT_HEAT_CAPACITY = 5.8
 # fast print for a runaway.  So a filament that is not known is taken to
 # be an average one.  (Counting on filament that is not there is
 # harmless: it only matters while the extruder feeds.)
+# So is one that Prusa's table does not have, as in the firmware: PCTG is
+# not PC.  (A name that goes on with a letter is another material, as in
+# filaments.py.)
 def lookup_heat_capacity(name):
     name = (name or "").upper()
-    matches = [m for m in FILAMENT_HEAT_CAPACITY if name.startswith(m)]
+    matches = [m for m in FILAMENT_HEAT_CAPACITY
+               if name.startswith(m) and not name[len(m):][:1].isalpha()]
     if not matches:
         return UNKNOWN_FILAMENT_HEAT_CAPACITY
     return FILAMENT_HEAT_CAPACITY[max(matches, key=len)]

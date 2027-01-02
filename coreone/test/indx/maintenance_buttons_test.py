@@ -1154,9 +1154,9 @@ def test_scan_of_a_taken_spool():
 # leaves out: asked for, and the tool gets the spool all the same
 def test_scan_of_another_material():
     spool = filament_stock_test.spool
-    names = ["ASA", "PC", "PETG", "PLA", "TPU"] + SCAN_FOOT
+    names = ["ASA", "PC", "PCTG", "PETG", "PLA", "TPU"] + SCAN_FOOT
     with tempfile.TemporaryDirectory() as folder:
-        for material, text in (("PCTG", "No settings for PCTG"),
+        for material, text in (("PPS", "No settings for PPS"),
                                ("", "No material is listed on the tag")):
             printer, offer = scan_printer(folder)
             clear = spool("s7", "Examplevendor Clear", material=material)
@@ -1166,9 +1166,9 @@ def test_scan_of_another_material():
                        ("PETG", "Examplevendor", "Examplevendor Clear",
                         "#1f5fa8", "f1", "s7"))
         # A material with a section of its own, and a variant: as they are
-        for material in ("PCTG", "PLA-CF"):
+        for material in ("PPS", "PLA-CF", "PCTG"):
             printer, offer = scan_printer(folder)
-            printer.materials.overrides['PCTG'] = {}
+            printer.materials.overrides['PPS'] = {}
             now = scan_asks(printer, material, ["Load"] + SCAN_FOOT,
                             material + " in tool 1", match="spool",
                             spool=spool("s7", "Clear", material=material))
@@ -1176,8 +1176,8 @@ def test_scan_of_another_material():
         # The materials of the offer are not those of the scan
         printer, offer = scan_printer(folder)
         now = scan(printer, match="spool",
-                   spool=spool("s7", "Clear", material="PCTG"))
-        untouched(printer, now["PETG"].replace("PETG", "PCTG"), "PCTG",
+                   spool=spool("s7", "Clear", material="PPS"))
+        untouched(printer, now["PETG"].replace("PETG", "PPS"), "PPS",
                   "not a material")
 
 # The reader is unplugged, or plugged in, while the offer is up; and how
@@ -1266,7 +1266,7 @@ def test_load_spool():
 def test_rows_of_loads():
     spool = filament_stock_test.spool
     spools = [spool("s1", "Red"), spool("s2", "Black", material="PETG"),
-              spool("s3", "Blue"), spool("s4", "Gray", material="PCTG")]
+              spool("s3", "Blue"), spool("s4", "Gray", material="PPS")]
     def slots(printer, *tools):
         found = printer.materials.get_status(0.)['slots']
         return [(found[t]['material'], found[t]['name'],
@@ -2494,6 +2494,7 @@ def test_material_variants():
                  " ACCEL=100", "G1 E25 F450"]
     with tempfile.TemporaryDirectory() as folder:
         for name, temp, soft in (("PETG-CF", 230, False),
+                                 ("PCTG", 260, False),
                                  ("FLEX-85A", 240, True),
                                  ("TPU-95A", 240, True), ("TPU", 240, True),
                                  ("PLA+", 215, False)):
@@ -2544,7 +2545,7 @@ def test_material_variants():
 # tool of the row has
 def test_unknown_materials():
     with tempfile.TemporaryDirectory() as folder:
-        for name in ("PCTG", "EXAMPLE", "PA HT"):
+        for name in ("PPS", "EXAMPLE", "PA HT"):
             printer = material_printer(folder, {})
             for command in ("LOAD_FILAMENT TOOL=1", "LOAD_ALL TOOLS=1,2",
                             "CHANGE_FILAMENT TOOL=1", "CHANGE_ALL TOOLS=1,2",
@@ -2555,12 +2556,12 @@ def test_unknown_materials():
             untouched(printer, 'LOAD_FILAMENT TOOL=1 TYPE="%s"' % (name,),
                       "TYPE=" + name, "FILAMENT=%s: not " % (name,))
             check(set(printer.materials.loaded) == {"PLA"}, "what is noted")
-        printer = material_printer(folder, {3: "PCTG"})
-        told = "tool 3 has 'PCTG', which is not a material in [filaments]." \
+        printer = material_printer(folder, {3: "PPS"})
+        told = "tool 3 has 'PPS', which is not a material in [filaments]." \
             " Choose one from LIST_FILAMENTS"
         for command in ("CHANGE_FILAMENT TOOL=3", "CHANGE_ALL TOOLS=1,3",
                         "CHANGE_ALL TOOLS=1,2,3", "CHANGE_ALL"):
-            untouched(printer, command, command + " with PCTG in T3",
+            untouched(printer, command, command + " with PPS in T3",
                       "%s: %s" % (command.split()[0], told))
         press(printer, "CHANGE_ALL TOOLS=1,3 FILAMENT=PETG")
         check("CLEAR_FILAMENT TOOL=3" in printer.ran, "CHANGE_ALL FILAMENT="
@@ -2574,8 +2575,8 @@ def test_unknown_materials():
     printer = autoload_printer()
     insert(printer)
     offer = watch(printer)["PLA"]
-    untouched(printer, offer.replace("=PLA", "=PCTG"), "an offer, PCTG",
-              "FILAMENT=PCTG: not a material")
+    untouched(printer, offer.replace("=PLA", "=PPS"), "an offer, PPS",
+              "FILAMENT=PPS: not a material")
     check(printer.status["gcode_macro AUTOLOAD"].asking == 1, "the offer")
     press(printer, offer.replace("=PLA", "=PETG-CF"))
     check("prompt_begin Load PETG-CF into tool 1" in " ".join(printer.ran),

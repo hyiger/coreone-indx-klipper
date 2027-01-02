@@ -212,12 +212,12 @@ def test_scan():
     # What a tool can be loaded with: also PLA with fibers, but not every
     # material that there is
     for material, loadable in (("PLA-CF", True), ("ASA", True),
-                               ("PCTG", False), ("---", False), (None, False)):
+                               ("PCTG", True), ("PPS", False), ("---", False), (None, False)):
         scan({'loadable': loadable}, "%s" % (material,), match="spool",
              spool=dict(one, type=material))
-    config.filaments.overrides = {'PCTG': {}}
-    scan({'loadable': True}, "PCTG with a section", match="spool",
-         spool=dict(one, type="PCTG"))
+    config.filaments.overrides = {'PPS': {}}
+    scan({'loadable': True}, "PPS with a section", match="spool",
+         spool=dict(one, type="PPS"))
     config.filaments = None
     scan({'loadable': False}, "without [filaments]", match="spool", spool=one)
     # A tag that says nothing
