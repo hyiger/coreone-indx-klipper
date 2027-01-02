@@ -274,7 +274,8 @@ def test_sheets(path):
             return {'homing_origin': [0., 0., self.z, 0.]}
     m.objects['gcode_move'] = Move()
     def start():
-        for name in ("SET_SHEET", "SHEET_SAVE_Z", "APPLY_SHEET", "LIST_SHEETS"):
+        for name in ("SET_SHEET", "SHEET_SAVE_Z", "APPLY_SHEET", "LIST_SHEETS",
+                     "SHEET_CHECK"):
             m.gcode.register_command(name, None)
         s.start()
         m.objects['save_variables'] = s.vars

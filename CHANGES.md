@@ -5359,6 +5359,21 @@ copyright notices and per-file license headers are **retained unchanged**; the l
   then its "Print anyway" is refused for a newly sliced file. New `start_filament_test.py`, and
   `test_wrong_filament` in `run_print_test.py`. — 2027-01-01
 
+- **A print whose material isn't for the build sheet ends before anything heats (host-side and slicer
+  profile, no reflash; off until `[sheets]` is set up; ⚠ SIMULATED ONLY).** `[sheets]` kept a Z offset for
+  each sheet and knew nothing of materials. New `SHEET_CHECK FIRST= MATERIALS=` (`sheets.py`), which the
+  start g-code of `coreone/slicer` sends between the `M862.1` and the `FILAMENT_CHECK` lines
+  (`klipper_start.gcode`, and with it `coreone-indx-klipper.ini`: ⚠ import the profile again and slice
+  again). It holds the materials against the type of the sheet that was selected with `SET_SHEET`, by
+  Prusa's Filament Material Guide. The material that begins the print ends it if the sheet isn't for it,
+  or if it needs a glue stick that nobody has noted (new `SET_SHEET NAME= GLUE=1`, kept until a sheet is
+  selected again); the materials of other tools are only told, as they may not touch the sheet. Nothing
+  senses the sheet: until one has been selected, no print is held against it. New options `type_<name>` and
+  `check` of `[sheets]`, and `types`, `selected` and `glue` in its status. `SHEET_CHECK` also sets the Z
+  offset of the sheet: it was set by `SET_SHEET` and at the end of a print, so the first print after a start
+  of Klipper went without it. A printer without `[sheets]` ignores the line (`indx_gcode.py`). `printer.cfg`
+  of `coreone/config` has the section, commented out. New `sheet_check_test.py`. — 2027-01-01
+
 - **Paused-job SD guard** — loading a new print file over a **paused** job is now refused on both
   klippy load paths (`SDCARD_PRINT_FILE` and `M23`) through a shared `_check_can_load`, which
   allowlists `standby | complete | cancelled` (fails *closed* on an unknown or future state). Upstream
