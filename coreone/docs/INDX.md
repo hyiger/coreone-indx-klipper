@@ -1623,6 +1623,60 @@ that the print uses, after the nozzles are checked and before anything is heated
 - A file that was sliced with an older start g-code has no such lines and isn't checked. Import the
   profile again and slice it again. Simulated only.
 
+<a id="the-build-sheet-of-a-print"></a>**The build sheet of a print.** With a `[sheets]` section the
+printer knows which build sheets there are and which one is on the bed: the one that somebody selected
+last. Nothing senses the sheet, so the check is only as good as that.
+
+```ini
+[sheets]
+sheets: textured, smooth, satin
+#default_sheet: textured   # until one is selected (default: the first)
+#type_textured: textured   # what a sheet is, if its name doesn't say it: textured, smooth, satin,
+#                          # nylon, pp, or other (not checked)
+#check: error              # a sheet that the first material of a print isn't for: error, warn or off
+```
+
+`SET_SHEET NAME=smooth` selects one, and it stays selected over a restart. `LIST_SHEETS` shows them. The
+start g-code of `coreone/slicer` sends `SHEET_CHECK FIRST="<material>" MATERIALS="<material>,..."` after
+the nozzles are checked and before anything is heated or moved. `FIRST` is the material of the tool that
+begins the print. What is said of a material is from the columns "Sheets" of
+[Prusa's Filament Material Guide](https://help.prusa3d.com/filament-material-guide), as it was on
+2027-01-01:
+
+| | textured | smooth PEI | satin | PA Nylon | PP |
+|---|---|---|---|---|---|
+| PLA | yes | yes | yes | no | told ¹ |
+| PETG | yes | glue stick | yes | yes | yes |
+| ASA, ABS, PC | glue stick | glue stick | yes | no | yes |
+| CPE, NGEN | yes | glue stick | yes | no | no |
+| PVA, BVOH | yes | yes | yes | no | yes |
+| HIPS | yes | yes | yes | no | no |
+| PP | no | told ² | – | no | yes |
+| FLEX (TPU, TPE) | yes | glue stick | told ³ | – | yes |
+| PA | glue stick | no | glue stick | yes ⁴ | no |
+| PVB | no | yes | yes | no | yes |
+
+¹ "First, print with PP". ² With PP tape. ³ The guide has nothing;
+[the page of the sheet](https://help.prusa3d.com/article/satin-steel-sheet_196526) asks for a glue stick.
+⁴ From [the page of the sheet](https://help.prusa3d.com/article/special-pa-nylon-steel-sheet_341570).
+
+- **No:** the print ends with "WRONG SHEET". Select the sheet that is on the bed, or change it.
+- **Glue stick:** the print ends with "GLUE STICK NEEDED". `SET_SHEET NAME=smooth GLUE=1` says that it's
+  on. That holds for every print, also after a restart, until a sheet is selected again. Prusa warns that
+  PETG and TPU can damage a
+  [smooth sheet](https://help.prusa3d.com/article/flexible-steel-sheets-guidepost_2195) without it.
+- **Told**, and **–** (the guide has nothing): a line in the console, and the print goes on. So it is for
+  materials that the guide doesn't have (PCTG, PET, PPS, PEBA) and for composites (`PETG-CF`), whose row
+  is empty there.
+- **The materials of the other tools** never end a print: the file doesn't tell whether they touch the
+  sheet or only print higher up. What isn't for the sheet is a warning.
+- **No sheet selected yet**, or one of the type `other`: the print goes on. For the first of the two a
+  line in the console says so.
+- `SHEET_CHECK` sets the Z offset of the selected sheet too (`SHEET_SAVE_Z`), with `check: off` as well.
+  Before, the first print after a start of Klipper went without it.
+- Without a `[sheets]` section the line does nothing. A file that was sliced with an older start g-code
+  doesn't have it. Simulated only.
+
 `TEMP=` of `LOAD_FILAMENT`, `UNLOAD_FILAMENT`, `CHANGE_FILAMENT` and `PURGE_FILAMENT` is checked at
 the same point: a number from `min_extrude_temp` to `max_temp` of `[extruder]`.
 
@@ -3962,8 +4016,8 @@ while a print runs or is paused, of a file or of a host.
   that tells none, and in a print that a host streams, only the temperature for probing counts. A
   nozzle that is off is refused there too, and any one below `min_extrude_temp` once the first layer
   has begun. (Simulated only.)
-- What a file asks of the chamber (`M141`, `M191`), of its nozzles (`M862.1`) and of its filaments
-  (`FILAMENT_CHECK`, `[filaments]`) is done where the configuration has the section for it, as that of
+- What a file asks of the chamber (`M141`, `M191`), of its nozzles (`M862.1`), of its filaments
+  (`FILAMENT_CHECK`, `[filaments]`) and of the build sheet (`SHEET_CHECK`, `[sheets]`) is done where the configuration has the section for it, as that of
   `coreone/config` does; the filtration (`M147`,
   `M148`) is an optional part of it (`filtration.cfg`). The check of the printer model
   (`M862.2`, `M862.3`) is made, as a warning. The checks of the firmware (`M862.4` to `M862.6`)

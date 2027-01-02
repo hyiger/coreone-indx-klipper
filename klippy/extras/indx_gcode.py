@@ -43,12 +43,12 @@ from . import soft_cancel
 # drivers and limits, its print timer, and the calibration of the
 # pressure advance that it has.  Some of it has a section of its own,
 # which a printer may have or not (and
-# CHAMBER_VENT, which the profile of coreone/slicer has, is one of them:
-# indx_chamber_vent.py).
+# CHAMBER_VENT and SHEET_CHECK, which the profile of coreone/slicer has,
+# are two of them: indx_chamber_vent.py, sheets.py).
 IGNORED = [
     'M862.1', 'M862.4', 'M862.5', 'M862.6',
     'M573', 'M574', 'M569', 'M591', 'M141', 'M191', 'M142', 'M147', 'M148',
-    'M870', 'CHAMBER_VENT',
+    'M870', 'CHAMBER_VENT', 'SHEET_CHECK',
     'M75', 'M76', 'M77', 'M17', 'M900', 'M203', 'M205', 'M302', 'M486',
 ]
 # G29 of the firmware's mesh leveling: all but P1 are steps of what

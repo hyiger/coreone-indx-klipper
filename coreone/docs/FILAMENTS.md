@@ -201,6 +201,20 @@ went in after it. Load the tool again, or enter the command from the message.
 Only files that were sliced with the newest printer profile are checked. After an update,
 [import it again](../slicer/README.md#the-ready-made-file).
 
+### "WRONG SHEET" or "GLUE STICK NEEDED"
+
+The build sheet that is selected isn't for the filament that begins the print, going by
+[Prusa's material guide](https://help.prusa3d.com/filament-material-guide). The print ends before the
+printer heats or moves. The printer can't see the sheet: it goes by the one that you selected last.
+
+- **Another sheet is on the bed:** select it in Mainsail's console, for example `SET_SHEET NAME=textured`.
+- **The right one is selected:** change the sheet on the bed and select the new one. If the message asks
+  for a glue stick, put it on and enter `SET_SHEET NAME=smooth GLUE=1`. Select the sheet again without
+  `GLUE=1` once you've washed it off.
+
+Then start the print again. This check is off until you add your sheets to `printer.cfg` and select one:
+see [The build sheet of a print](INDX.md#the-build-sheet-of-a-print).
+
 ### "Tool 7's filament is stuck"
 
 <img src="pictures/screen-stuck.png" alt="Tool 7's filament is stuck" width="380">

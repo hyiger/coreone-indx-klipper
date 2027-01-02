@@ -46,6 +46,25 @@ global low_temp_types = "PLA|PVA|BVOH|FLEX|TPU|TPE|PVB";
 {if (is_extruder_used[6])}M862.1 T6 P{nozzle_diameter[6]} A{(filament_abrasive[6] ? 1 : 0)} F{(nozzle_high_flow[6] ? 1 : 0)}{endif}
 {if (is_extruder_used[7])}M862.1 T7 P{nozzle_diameter[7]} A{(filament_abrasive[7] ? 1 : 0)} F{(nozzle_high_flow[7] ? 1 : 0)}{endif}
 
+; The filaments of the print
+{local used_types = ""}
+{if is_extruder_used[0]}{used_types = used_types + filament_type[0] + ","}{endif}
+{if is_extruder_used[1]}{used_types = used_types + filament_type[1] + ","}{endif}
+{if is_extruder_used[2]}{used_types = used_types + filament_type[2] + ","}{endif}
+{if is_extruder_used[3]}{used_types = used_types + filament_type[3] + ","}{endif}
+{if is_extruder_used[4]}{used_types = used_types + filament_type[4] + ","}{endif}
+{if is_extruder_used[5]}{used_types = used_types + filament_type[5] + ","}{endif}
+{if is_extruder_used[6]}{used_types = used_types + filament_type[6] + ","}{endif}
+{if is_extruder_used[7]}{used_types = used_types + filament_type[7] + ","}{endif}
+
+; Whether the build sheet that was selected (SET_SHEET) is one for these
+; filaments, going by Prusa's material guide: for the one that begins the
+; print, or the print ends here, before anything is heated or moved; for
+; the others it is only said, as they may not touch the sheet.  Then the
+; Z offset that was saved for that sheet is set.  The section sheets of
+; the printer configuration does both; without it the line does nothing.
+SHEET_CHECK FIRST="{filament_type[initial_tool]}" MATERIALS="{used_types}"
+
 ; The filament that each tool of the print was sliced for.  The section
 ; filaments of the printer configuration holds it against what the tool
 ; that prints for it has, and a file for another one ends here, before
@@ -82,16 +101,7 @@ G28 X Y
 ; closed for a print with one that wants a warm one.  The section
 ; indx_chamber_vent of the printer configuration moves it, where it is
 ; not there yet; without that section the line does nothing.
-{local vent_types = ""}
-{if is_extruder_used[0]}{vent_types = vent_types + filament_type[0] + ","}{endif}
-{if is_extruder_used[1]}{vent_types = vent_types + filament_type[1] + ","}{endif}
-{if is_extruder_used[2]}{vent_types = vent_types + filament_type[2] + ","}{endif}
-{if is_extruder_used[3]}{vent_types = vent_types + filament_type[3] + ","}{endif}
-{if is_extruder_used[4]}{vent_types = vent_types + filament_type[4] + ","}{endif}
-{if is_extruder_used[5]}{vent_types = vent_types + filament_type[5] + ","}{endif}
-{if is_extruder_used[6]}{vent_types = vent_types + filament_type[6] + ","}{endif}
-{if is_extruder_used[7]}{vent_types = vent_types + filament_type[7] + ","}{endif}
-CHAMBER_VENT PRINT="{vent_types}"
+CHAMBER_VENT PRINT="{used_types}"
 
 ; Pick tool for Z homing
 {if is_extruder_used[0]}T0 S1 L2 D0

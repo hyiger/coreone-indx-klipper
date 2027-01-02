@@ -185,6 +185,12 @@ They are Prusa's, step for step, with these differences:
   is heated, and a tool whose nozzle was changed since its offsets were measured is told.
   Without that section the lines do nothing. See "The nozzle of each tool" in
   `coreone/docs/INDX.md`.
+- **`SHEET_CHECK`, the check of the build sheet**, is this fork's too. The start g-code names the
+  material that begins the print and the others, and the print ends before anything is heated or moved if
+  the first one isn't for the sheet that was selected with `SET_SHEET`, or needs a glue stick on it. It
+  also sets the Z offset of that sheet. It needs a `[sheets]` section, which is off in the `printer.cfg`
+  of `coreone/config`; without it the line does nothing. See "The build sheet of a print" in
+  `coreone/docs/INDX.md`.
 - **`FILAMENT_CHECK`, the check of the filaments**, is this fork's. The start g-code names the
   filament type of each tool that the print uses (`FILAMENT_CHECK TOOL=0 MATERIAL="PCTG"`), and a
   tool that is recorded with another material ends the print before anything is heated or moved.

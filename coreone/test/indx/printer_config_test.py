@@ -170,7 +170,7 @@ def run_klippy(workdir, what, printer_cfg, dictionary, commands):
 
 def check_klippy(dictionary):
     template = read('printer.cfg')
-    every = re.sub(r'(?m)^#(?=\[|usb_power)', '', template)
+    every = re.sub(r'(?m)^#(?=\[|usb_power|sheets:)', '', template)
     for name in OPTIONAL:
         check("\n[include ../../klipper/coreone/config/%s]" % (name,)
               in every, "%s is still off" % (name,))

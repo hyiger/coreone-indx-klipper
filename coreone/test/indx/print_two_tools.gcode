@@ -67,6 +67,16 @@ M141 S20 ; set chamber temperature
 M862.1 T0 P0.4 A0 F1
 M862.1 T1 P0.4 A0 F1
 
+; The filaments of the print
+
+; Whether the build sheet that was selected (SET_SHEET) is one for these
+; filaments, going by Prusa's material guide: for the one that begins the
+; print, or the print ends here, before anything is heated or moved; for
+; the others it is only said, as they may not touch the sheet.  Then the
+; Z offset that was saved for that sheet is set.  The section sheets of
+; the printer configuration does both; without it the line does nothing.
+SHEET_CHECK FIRST="PLA" MATERIALS="PLA,PLA,"
+
 ; The filament that each tool of the print was sliced for.  The section
 ; filaments of the printer configuration holds it against what the tool
 ; that prints for it has, and a file for another one ends here, before
