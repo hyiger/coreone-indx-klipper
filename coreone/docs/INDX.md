@@ -1299,7 +1299,7 @@ from a screen, a console, a timer or a file, when its turn comes
 | What a print does too: `T<n>`, `P0`, `G27`, `INDX_PICK_TOOL`, `INDX_PARK_NOZZLE`, `G28`, `COREXY_HOME`, `G12`, `INDX_CLEAN_NOZZLE`, `BED_MESH_CALIBRATE`, `G427`, `INDX_TOOL_OFFSET_CALIBRATE`, `INDX_PA_CALIBRATE`, `SHAPER_CALIBRATE`, `INDX_SPOOL_JOIN`, `M870 O` and `C`, `CHAMBER_VENT PRINT=` and `PRINT_END=1`, ... | taken from the file that prints, refused from anywhere else while it prints; taken in a pause, except for what goes down to the bed (see below) | refused, also in a print; and until the filament change of the print (`M600`) is done |
 | `PAUSE`, `RESUME` and `M601` | taken | refused: with no print, `PAUSE` would park the head all the same |
 | `CLEAR_PAUSE` | refused while the paused file is loaded or the filament change of the print is not done; as a step of a macro it waits until the print is gone | taken |
-| What the print can not do without: its tool mapping (`M863` with a change, `INDX_TOOL_MAPPING KEEP=1` and `RESTORE=1`), its motors (`M84`, `M18`, `SET_STEPPER_ENABLE`), its file (`SDCARD_RESET_FILE`), and Klipper itself (`SAVE_CONFIG`, which restarts it) | taken from the print itself, refused from anywhere else, also in its pause | taken |
+| What the print can not do without: its tool mapping (`M863` with a change, `INDX_TOOL_MAPPING KEEP=1` and `RESTORE=1`), the filaments that were allowed for it (`INDX_ALLOW_FILAMENT`), its motors (`M84`, `M18`, `SET_STEPPER_ENABLE`), its file (`SDCARD_RESET_FILE`), and Klipper itself (`SAVE_CONFIG`, which restarts it) | taken from the print itself, refused from anywhere else, also in its pause | taken |
 | What ends something (every Abort, Close and Stop, `CANCEL_PRINT`), and what moves nothing (temperatures, settings, reports) | taken | taken |
 
 A refusal changes nothing, leaves the open question open, and says what is going on and how to end
@@ -1594,6 +1594,34 @@ the name as it is written (`PLA+` is neither `PLA` nor `PLA-CF`); `M865 S"<name>
 defaults. A temperature that is less than 5 °C below the `max_temp` of its heater is refused, and one
 that was saved and is too high for the printer now is ignored when Klipper starts, which says so. In
 a `[filaments NAME]` section it is an error of the configuration.
+
+<a id="the-filament-that-a-file-was-sliced-for"></a>**The filament that a file was sliced for.** The
+start g-code of `coreone/slicer` sends `FILAMENT_CHECK TOOL=<n> MATERIAL="<material>"` for every tool
+that the print uses, after the nozzles are checked and before anything is heated or moved:
+
+| The tool has | The print |
+|---|---|
+| The same material, also by its other name (`TPU` and `FLEX`) or as a variant of it (`PETG-CF` for a file for `PETG`) | goes on |
+| Another material | ends with "FILAMENT MISMATCH" |
+| None recorded, and none was ever taken out | goes on, and the tool is recorded with the material of the file; the console says so. If the file is then refused for another tool, the record is cleared again |
+| None recorded, since its filament was taken out or ran out | ends with "FILAMENT UNKNOWN": something else may be in it now |
+
+- `TOOL` is the tool of the file, as the `T` of `M862.1`: with a
+  [tool mapping](#tool-mapping-and-spool-join) the tool that prints for it is looked at, and the message
+  names that one. The tool of a spool join is looked at when it takes over.
+- A material that the printer has no temperatures for is compared by its name. `LOAD_FILAMENT` refuses
+  `PCTG` without a `[filaments PCTG]` section. A tool with PCTG that was loaded as `PETG` for that reason
+  is refused for a file that was sliced for `PCTG`. Add the section and load it as `PCTG`. Or run
+  `SET_FILAMENT TOOL=<n> TYPE=PCTG` after the load: that forgets which spool is in the tool, and the
+  nozzle is cleaned at `default_cleaning_temp` before the mesh, as the printer has no temperature for it.
+- `INDX_ALLOW_FILAMENT TOOL=<n> MATERIAL="<material of the file>"`, sent before the print, lets it go on all
+  the same. It is for a screen that has asked ("Print anyway"). `TOOL` is the tool of the printer here. It
+  holds for the next print only, for that material, and as long as the tool has the filament that it had
+  then. `INDX_ALLOW_FILAMENT CLEAR=1` forgets what was allowed. `INDX_TOOL_MAPPING KEEP=1` puts it away with
+  the tools of a print that starts later.
+- `ON_MISMATCH=WARN` behind a `FILAMENT_CHECK` line makes it a warning, for every print of that file.
+- A file that was sliced with an older start g-code has no such lines and isn't checked. Import the
+  profile again and slice it again. Simulated only.
 
 `TEMP=` of `LOAD_FILAMENT`, `UNLOAD_FILAMENT`, `CHANGE_FILAMENT` and `PURGE_FILAMENT` is checked at
 the same point: a number from `min_extrude_temp` to `max_temp` of `[extruder]`.
@@ -2518,6 +2546,10 @@ stays.
   nothing. `TPU` and `FLEX` are the same material, unless this printer has another nozzle or bed
   temperature for one of them (`M865`, `[filaments]`). Vendor and color are not looked at. Simulated
   only.
+- `INDX_ALLOW_FILAMENT TOOL=<n> MATERIAL="<material>"` — the next print may use this tool for a file that
+  was sliced for another material than it has: see
+  [The filament that a file was sliced for](#the-filament-that-a-file-was-sliced-for). It is of one print,
+  as the mapping and the joins are, and is put away and put back with them.
 - `INDX_TOOL_MAPPING KEEP=1` puts the mapping and the joins away: there are none then.
   `RESTORE=1` puts them back, once, in the place of what there is, and `DROP=1` forgets them.
   `RESTORE=1 FILENAME="<name>"` starts that file (the exact name) with them; if no print begins with
@@ -3930,8 +3962,9 @@ while a print runs or is paused, of a file or of a host.
   that tells none, and in a print that a host streams, only the temperature for probing counts. A
   nozzle that is off is refused there too, and any one below `min_extrude_temp` once the first layer
   has begun. (Simulated only.)
-- What a file asks of the chamber (`M141`, `M191`) and of its nozzles (`M862.1`) is done where the
-  configuration has the section for it, as that of `coreone/config` does; the filtration (`M147`,
+- What a file asks of the chamber (`M141`, `M191`), of its nozzles (`M862.1`) and of its filaments
+  (`FILAMENT_CHECK`, `[filaments]`) is done where the configuration has the section for it, as that of
+  `coreone/config` does; the filtration (`M147`,
   `M148`) is an optional part of it (`filtration.cfg`). The check of the printer model
   (`M862.2`, `M862.3`) is made, as a warning. The checks of the firmware (`M862.4` to `M862.6`)
   are ignored, not done.

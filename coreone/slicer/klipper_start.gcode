@@ -46,6 +46,19 @@ global low_temp_types = "PLA|PVA|BVOH|FLEX|TPU|TPE|PVB";
 {if (is_extruder_used[6])}M862.1 T6 P{nozzle_diameter[6]} A{(filament_abrasive[6] ? 1 : 0)} F{(nozzle_high_flow[6] ? 1 : 0)}{endif}
 {if (is_extruder_used[7])}M862.1 T7 P{nozzle_diameter[7]} A{(filament_abrasive[7] ? 1 : 0)} F{(nozzle_high_flow[7] ? 1 : 0)}{endif}
 
+; The filament that each tool of the print was sliced for.  The section
+; filaments of the printer configuration holds it against what the tool
+; that prints for it has, and a file for another one ends here, before
+; anything is heated or moved; without that section the lines do nothing.
+{if (is_extruder_used[0])}FILAMENT_CHECK TOOL=0 MATERIAL="{filament_type[0]}"{endif}
+{if (is_extruder_used[1])}FILAMENT_CHECK TOOL=1 MATERIAL="{filament_type[1]}"{endif}
+{if (is_extruder_used[2])}FILAMENT_CHECK TOOL=2 MATERIAL="{filament_type[2]}"{endif}
+{if (is_extruder_used[3])}FILAMENT_CHECK TOOL=3 MATERIAL="{filament_type[3]}"{endif}
+{if (is_extruder_used[4])}FILAMENT_CHECK TOOL=4 MATERIAL="{filament_type[4]}"{endif}
+{if (is_extruder_used[5])}FILAMENT_CHECK TOOL=5 MATERIAL="{filament_type[5]}"{endif}
+{if (is_extruder_used[6])}FILAMENT_CHECK TOOL=6 MATERIAL="{filament_type[6]}"{endif}
+{if (is_extruder_used[7])}FILAMENT_CHECK TOOL=7 MATERIAL="{filament_type[7]}"{endif}
+
 ; How many layers the print has, for the print status of Klipper (what
 ; Mainsail shows, and what its "pause at layer" goes by).  The first
 ; layer is told at the end of this g-code, the others by the g-code of a

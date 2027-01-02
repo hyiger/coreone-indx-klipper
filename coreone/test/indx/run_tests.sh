@@ -279,6 +279,8 @@ echo "=== printer configuration test"
 
 echo "=== mesh of the slicer's start g-code"
 "$PYTHON" "$TEST_DIR/start_mesh_test.py"
+echo "=== a file for another filament than its tool has, unit test"
+"$PYTHON" "$TEST_DIR/start_filament_test.py"
 echo "=== slicer profile unit test"
 "$PYTHON" "$TEST_DIR/make_profile_test.py"
 echo "=== ready-made slicer file unit test"

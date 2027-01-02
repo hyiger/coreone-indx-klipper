@@ -438,6 +438,7 @@ class FakePrinter:
             f.overrides, f.old_names = {}, {}
             f.out, f._gone = [False] * f.tools, [False] * f.tools
             f._out_unsaved = set()
+            f._adopted = {}
             f.loaded = [filaments_module.NONE] * f.tools
             f.swapped = [False] * f.tools
             f.prev_material = [filaments_module.NONE] * f.tools

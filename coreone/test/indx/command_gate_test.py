@@ -509,8 +509,8 @@ LINES = {"M574": "M574 T215 F4 I", "M870": "M870 C",
 # The mapping of a print, its motors and its file are its own while it is
 # there, and no SAVE_CONFIG restarts klippy: let in from anywhere else but in
 # these states (Dockside #233).  A print of a host has no file
-OWN = ["M863", "INDX_TOOL_MAPPING", "M84", "M18", "SET_STEPPER_ENABLE",
-       "SDCARD_RESET_FILE", "SAVE_CONFIG"]
+OWN = ["M863", "INDX_TOOL_MAPPING", "INDX_ALLOW_FILAMENT", "M84", "M18",
+       "SET_STEPPER_ENABLE", "SDCARD_RESET_FILE", "SAVE_CONFIG"]
 A_FILE_IS_THERE = (
     "a file prints", "a file that M25 paused", "a file is paused",
     "a file that M25 paused, with the head somewhere else",
@@ -694,6 +694,11 @@ def test_exceptions():
              "INDX_TOOL_MAPPING DROP=1", True),
             ("a print", job("file", "printing"),
              "INDX_TOOL_MAPPING KEEP=1", False),
+            # (what somebody allows is for the next print, not for this one)
+            ("a print", job("file", "printing"),
+             "INDX_ALLOW_FILAMENT TOOL=0 MATERIAL=PETG", False),
+            ("a pause", paused,
+             "INDX_ALLOW_FILAMENT TOOL=0 MATERIAL=PETG", False),
             ("a pause", paused, "M84 E", True),
             ("a pause", paused, "M18 E", True),
             ("a pause", paused, "M84 X E", False),

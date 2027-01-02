@@ -11,9 +11,11 @@
 #
 # Both are of one print, as there: what is set before it is used by the
 # next print, of a file or of a host, and is gone when that one is over,
-# however it ended.
+# however it ended.  So is a third thing that is told before a print: that
+# a tool may print with another filament than the file asks for
+# (INDX_ALLOW_FILAMENT, for the FILAMENT_CHECK of filaments.py).
 import logging
-from . import indx_toolchanger, soft_cancel
+from . import filaments, indx_toolchanger, soft_cancel
 
 # The tools that the g-code of a print names -> the tools of the printer
 class ToolMapper:
@@ -126,6 +128,10 @@ class SpoolJoin:
         return dict(self.joins).get(spool_1)
 
 class IndxToolMapping:
+    # By tool of the printer: (the material that the file may ask for, what
+    # the tool had when somebody said so).  Never changed in place: what is
+    # kept for a later print is this very table.
+    allowed = {}
     def __init__(self, config):
         self.printer = config.get_printer()
         self.name = config.get_name()
@@ -151,7 +157,8 @@ class IndxToolMapping:
         # nozzle, and check_join has said what about it)
         self.declined = self.declined_for = None
         # The mapping and the joins that a print which starts later was
-        # set with (PRINT_AFTER): mapping on, its table, the joins
+        # set with (PRINT_AFTER): mapping on, its table, the joins, and
+        # which filaments were allowed for it
         self.kept = self.kept_id = None
         # The number of the print that uses them (PrintJob of the tool
         # changer), None while they are for the next one
@@ -169,6 +176,9 @@ class IndxToolMapping:
         self.gcode.register_command("INDX_TOOL_MAPPING",
                                     self.cmd_INDX_TOOL_MAPPING,
                                     desc=self.cmd_INDX_TOOL_MAPPING_help)
+        self.gcode.register_command("INDX_ALLOW_FILAMENT",
+                                    self.cmd_INDX_ALLOW_FILAMENT,
+                                    desc=self.cmd_INDX_ALLOW_FILAMENT_help)
     # A print begins, changes or ends.  With its end go its mapping and
     # its joins: nobody has to send that, late, into the next print.  (The
     # job of a host also ends where it hands its print to a file: that is
@@ -189,6 +199,7 @@ class IndxToolMapping:
         used = self.mapper.is_enabled() or bool(self.joins.joins)
         self.mapper.reset()
         self.joins.reset()
+        self.allowed = {}
         return used
     # The end of the print before may not have been seen yet: it would
     # take along what is set now, or leave what is not of this print
@@ -212,6 +223,12 @@ class IndxToolMapping:
         return self.mapper.to_gcode(tool) if self.mapper.is_enabled() else tool
     def get_tool(self, gcode_tool):
         return self.mapper.to_tool(gcode_tool)
+    # For [filaments]: may this tool print what was sliced for "want", with
+    # what it has?  Only what somebody was asked about: not once the tool has
+    # another filament than it had then.
+    def is_filament_allowed(self, tool, want, have):
+        self._look()
+        return self.allowed.get(tool) == (want, have)
     def _get_tool(self, gcmd, name):
         return gcmd.get_int(name, minval=0,
                             maxval=self.changer.tool_count - 1)
@@ -256,6 +273,32 @@ class IndxToolMapping:
                 msg.append("  When tool %d runs out, tool %d takes over"
                            % (spool_1, spool_2))
             gcmd.respond_info("\n".join(msg))
+    # For a screen that asks before it starts a print: "T0 has PLA, and the
+    # file is for PCTG.  Print anyway?"  TOOL is the tool of the printer, as
+    # the screen names it.
+    cmd_INDX_ALLOW_FILAMENT_help = (
+        "Let the next print use a tool whose filament isn't the one that the"
+        " file was sliced for (TOOL=, MATERIAL= of the file), or forget all"
+        " of these (CLEAR=1)")
+    def cmd_INDX_ALLOW_FILAMENT(self, gcmd):
+        self._look()
+        if gcmd.get_int('CLEAR', 0, minval=0, maxval=1):
+            self.allowed = {}
+            return
+        tool = self._get_tool(gcmd, 'TOOL')
+        want = filaments.material_name(gcmd.get('MATERIAL'))
+        if want == filaments.NONE:
+            raise gcmd.error("INDX_ALLOW_FILAMENT needs MATERIAL=<the material"
+                             " of the file>")
+        loaded = self.printer.lookup_object('filaments', None)
+        if loaded is None:
+            raise gcmd.error("INDX_ALLOW_FILAMENT needs a [filaments] section")
+        have = loaded.get_material(tool) or filaments.NONE
+        self.allowed = {**self.allowed, tool: (want, have)}
+        gcmd.respond_info(
+            "The next print may use tool %d for %s. The tool has %s."
+            % (tool, want, "no material recorded" if have == filaments.NONE
+               else have))
     # Whether the print has its nozzle as low as before the first layer:
     # too cold to extrude, or as the bed is probed with (or it is off)
     def _is_low(self, cleaner, temp):
@@ -604,9 +647,9 @@ class IndxToolMapping:
                              " DROP=1")
     def _get_all(self):
         return (self.mapper.enabled, list(self.mapper.gcode_to_tool),
-                list(self.joins.joins))
+                list(self.joins.joins), self.allowed)
     def _set_all(self, state):
-        enabled, table, joins = state
+        enabled, table, joins, self.allowed = state
         self.mapper.enabled = enabled
         self.mapper.gcode_to_tool = list(table)
         self.joins.joins = list(joins)
@@ -632,7 +675,7 @@ class IndxToolMapping:
         # switched off changes no tool)
         kept_tools = kept_joins = None
         if self.kept is not None:
-            enabled, table, joins = self.kept
+            enabled, table, joins, allowed = self.kept
             kept_tools = [-1 if t is None else t for t in table]
             if not enabled:
                 kept_tools = list(range(self.mapper.count))

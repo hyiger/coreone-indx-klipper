@@ -47,6 +47,9 @@ def modules():
 # (what is marked while a command runs, and unmarked however it ends, is
 # not looked at: running, busy)
 KNOWN_ORDER = {
+    ('filaments.py', '_refuse'):
+        "always an error: what it sets first takes back what the same file"
+        " had told of its other tools, and the error says why",
     ('indx_head.py', 'cmd_INDX_HEAD_CLEAR_FAULTS'):
         "the head is asked to clear its faults, and its answer decides",
     ('indx_heater_selftest.py', 'cmd_INDX_HEATER_SELFTEST'):

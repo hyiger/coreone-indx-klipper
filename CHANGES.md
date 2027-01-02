@@ -5344,6 +5344,21 @@ copyright notices and per-file license headers are **retained unchanged**; the l
     micro-controller that lost its power too is not reset again. `lost_mcu_test.py`:
     `test_missed_reset`, `test_missed_reset_of_fresh_board`, `test_missed_reset_ends`. — 2026-12-23
 
+- **A file that was sliced for another filament than its tool has ends before anything heats (host-side
+  and slicer profile, no reflash; ⚠ SIMULATED ONLY).** A file for PCTG that was sent with PrusaSlicer's
+  "Upload and Print" printed with PLA in its tool: `FILAMENT_CHECK` was there, and nothing sent it. The
+  start g-code of `coreone/slicer` sends it now for every tool of a print, behind the `M862.1` lines
+  (`klipper_start.gcode`, and with it `coreone-indx-klipper.ini`: ⚠ import the profile again and slice
+  again, older files are not checked). `filaments.py`: `TOOL=` of `FILAMENT_CHECK` is the tool of the
+  file now and goes through the tool mapping, as in `M862.1`; a material that was taken from a file for a
+  tool with none recorded is cleared again when the same file is refused for another tool; the messages
+  name the tool in the `SET_FILAMENT` that they ask for (without it, that command was for the tool in the
+  head). New `INDX_ALLOW_FILAMENT TOOL= MATERIAL=` (`indx_tool_mapping.py`), for a screen that has asked
+  "Print anyway": for the next print only, for that material of the file and that filament in the tool,
+  and put away with the tool mapping for a print that starts later. ⚠ Dockside has to send it: until
+  then its "Print anyway" is refused for a newly sliced file. New `start_filament_test.py`, and
+  `test_wrong_filament` in `run_print_test.py`. — 2027-01-01
+
 - **Paused-job SD guard** — loading a new print file over a **paused** job is now refused on both
   klippy load paths (`SDCARD_PRINT_FILE` and `M23`) through a shared `_check_can_load`, which
   allowlists `standby | complete | cancelled` (fails *closed* on an unknown or future state). Upstream

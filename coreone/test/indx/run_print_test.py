@@ -193,6 +193,38 @@ class Tests(run_filament_test.Tests):
             api.gcode_ok("SET_FILAMENT TYPE=%s TOOL=%d" % (FILAMENT, tool))
             machine.set_filament(tool, MELT_TEMP, SOFT_TEMP)
         self.check_clean()
+    # A tool that has another filament than the file was sliced for: the
+    # print ends in its start g-code, with nothing heated, homed or picked
+    def test_wrong_filament(self):
+        api, machine = self.session.api, self.machine
+        shutil.copy(os.path.join(TEST_DIR, PRINT_FILE),
+                    os.path.join(self.gcode_dir, PRINT_FILE))
+        tool = PRINT_TOOLS[1]
+        api.gcode_ok("M84")
+        api.gcode_ok("SET_FILAMENT TYPE=PCTG TOOL=%d" % (tool,))
+        heated = []
+        def ended():
+            heated.append((self.sim.target, api.query("heater_bed")['target'],
+                           sum(self.changer()['targets'])))
+            return self.print_state() != "printing"
+        changes = self.changer()['stats']['changes']
+        pos = api.output_pos()
+        api.gcode("SDCARD_PRINT_FILE FILENAME=%s" % (PRINT_FILE,), 30.)
+        wait_for(ended, 30., "the print to be refused", api)
+        ended()
+        out = api.output_since(pos)
+        check(self.print_state() == "error"
+              and "FILAMENT MISMATCH on tool %d" % (tool,) in out
+              and "PCTG is loaded" in out,
+              "a tool with another filament: the print is '%s'\n%s"
+              % (self.print_state(), out[-1000:]))
+        check(max(heated) == (0, 0., 0.), "it heated: %s" % (heated,))
+        check(api.query("toolhead")['homed_axes'] == ""
+              and self.changer()['stats']['changes'] == changes
+              and not machine.printed, "it moved: %s, %s"
+              % (api.query("toolhead")['homed_axes'], self.changer()))
+        api.gcode_ok("SET_FILAMENT TYPE=%s TOOL=%d" % (FILAMENT, tool))
+        self.check_clean()
     # The whole print, as klippy runs it from the file
     def test_print(self):
         api, machine, sim = self.session.api, self.machine, self.sim
@@ -424,7 +456,8 @@ class Tests(run_filament_test.Tests):
               % (beeps() - count,))
         self.check_clean()
     def get_tests(self):
-        return [self.test_startup, self.test_print, self.test_empty,
+        return [self.test_startup, self.test_wrong_filament,
+                self.test_print, self.test_empty,
                 self.test_dock_fan, self.test_question]
     def run(self):
         try:
