@@ -168,6 +168,7 @@ def test_compensation():
 def test_filament_table():
     cases = [("PLA", 6.1), ("pla", 6.1), ("PETG", 4.3), ("PETG-CF", 4.3),
              ("PA", 5.2), ("PA11CF", 5.2), ("PC", 4.9), ("PVA", 7.5),
+             ("PC-CF", 4.9), ("PCTG", 5.8), ("PCTG-CF", 5.8), ("PPS", 5.8),
              ("PVB", 4.5), ("PP", 5.1), ("FLEX", 5.9), ("XYZ", 5.8),
              ("unknown", 5.8), (None, 5.8), ("", 5.8)]
     for name, want in cases:

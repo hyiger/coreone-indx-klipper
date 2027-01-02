@@ -158,7 +158,7 @@ To remove the reader later, run `sudo ~/klipper/coreone/host/nfc-reader.sh remov
 | What it says | What it means |
 |---|---|
 | "This spool isn't in the inventory." | Filament DB doesn't have this spool, or is switched off. You can still load it. The tool gets the material, brand, and color from the tag, but prints won't be subtracted from a spool |
-| "No settings for PCTG" (or another material) | Choose the material whose temperatures fit. The tool still gets the scanned spool. Before you print a file that was sliced for PCTG, tell the printer what's in the tool ([how](#filament-mismatch-on-tool-0)) |
+| "No settings for PVA" (or another material) | Choose the material whose temperatures fit. The tool still gets the scanned spool. Before you print a file that was sliced for PVA, tell the printer what's in the tool ([how](#filament-mismatch-on-tool-0)) |
 | "That spool is already in tool 5." | The printer has this spool noted for another tool |
 | "The printer couldn't read the tag." | Take the spool away, then hold it to the reader again, closer and without moving it |
 | "That isn't an OpenPrintTag" | Choose the filament by hand |
@@ -194,6 +194,7 @@ moves, so nothing is lost.
 - **The right filament is in the tool, and the printer has it recorded as something else:** enter the
   command from the message in Mainsail's console, for example `SET_FILAMENT TOOL=0 TYPE=PCTG`. If you use
   Filament DB, choose the tool's spool again, because the command clears it. Then start the print again.
+  PCTG that you loaded as PETG, because the printer didn't offer PCTG yet, is such a case.
 
 "FILAMENT UNKNOWN" means that the filament was taken out or ran out, and the printer wasn't told what
 went in after it. Load the tool again, or enter the command from the message.

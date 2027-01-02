@@ -139,7 +139,8 @@ def test_names(folder):
                        ("PCTG", "PCTG")):
         World(folder, {2: has}).prints({2: wants}, "%s for a file that asks"
                                        " for %s" % (has, wants))
-    for has, wants in (("PC", "PCTG"), ("PCTG", "PC"), ("PLA", "TPU 95A"),
+    for has, wants in (("PC", "PCTG"), ("PCTG", "PC"), ("PETG", "PCTG"),
+                       ("PCTG", "PETG"), ("PLA", "TPU 95A"),
                        ("FLEX", "PLA"), ("PA", "PAHT")):
         World(folder, {2: has}).refused({2: wants}, ["tool 2"], "%s for a"
                                         " file that asks for %s"

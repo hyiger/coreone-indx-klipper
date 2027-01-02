@@ -232,7 +232,7 @@ def scanned_prompts():
     cases = [("one of the inventory", {'match': "spool", 'spool': spool(
         "s1", "%s PLA %s" % (vendor, color), vendor)})
         for vendor in VENDORS for color in COLORS]
-    for material in ("PLA", "PCTG", ""):
+    for material in ("PLA", "PCTG", "PPS", ""):
         for match in ("spool", "filament", None):
             cases.append(("%s, %s" % (material or "no material", match),
                           {'match': match, 'spool': dict(
