@@ -274,6 +274,9 @@ echo "=== tool offset end position unit test"
 echo "=== a sweep of the tool offset sensor without samples unit test"
 "$PYTHON" "$TEST_DIR/tool_offset_capture_test.py"
 
+echo "=== the pace of the samples behind the stock extension board unit test"
+"$PYTHON" "$TEST_DIR/stock_sensor_pace_test.py"
+
 echo "=== printer configuration test"
 "$PYTHON" "$TEST_DIR/printer_config_test.py"
 

@@ -67,6 +67,8 @@ class Tests(run_tool_offset_test.Tests):
         check(not ext.halted and ext.bridge_peak <= 330,
               "the queue of the board held %d bytes, board halted: %s"
               % (ext.bridge_peak, ext.halted))
+    # A stream of some seconds: returns (samples, reads, the pace that
+    # klippy goes by, what the sensor says of it, what the reads say)
     def run_test_command(self, duration=3.):
         err, out = self.run_script(
             "STOCK_TOOL_OFFSET_SENSOR_TEST DURATION=%.1f" % (duration,), 30.)
@@ -76,7 +78,7 @@ class Tests(run_tool_offset_test.Tests):
                       out)
         check(m is not None, "output of the test: %s" % (out,))
         return (int(m.group(1)), int(m.group(2)), float(m.group(3)) * 1e-6,
-                int(m.group(4)))
+                int(m.group(4)), float(m.group(5)) * 1e-6)
 
     # The sensor streams for a moment: nothing moves
     def test_stream(self):
@@ -91,17 +93,23 @@ class Tests(run_tool_offset_test.Tests):
         check(err is None and "Tool offset sensor: ready" in out
               and "measuring: no" in out, "status: %s %s" % (err, out))
         timeouts = self.head()['bus_timeouts']
-        # A short stream: the pace is what the sensor says.  (Its clock
-        # is off here, by more than that of a real one.)
-        samples, reads, period, said = self.run_test_command()
+        # A short stream: the pace is what the sensor says, or what the
+        # reads say if they are too far from that.  (Its clock is off
+        # here, by more than that of a real one.)  Which of the two it is
+        # depends on how soon after a frame the reads happen to come, and
+        # a millisecond can tip it: stock_sensor_pace_test.py checks that.
+        samples, reads, period, said, fit = self.run_test_command()
         check(800 < samples < 1000 and 30 <= reads <= 60
               and said == extension_sim.SENSOR_PERIOD_US
-              and abs(period * 1e6 - said) < 0.2,
+              and (abs(period * 1e6 - said) < 0.2 or period == fit)
+              and abs(period * 1e6 / said - 1.) < 0.031,
               "%d samples in %d reads, one every %.1fus, the sensor says"
-              " %dus" % (samples, reads, period * 1e6, said))
-        # A longer one: the reads tell that the sensor is wrong
-        samples, reads, period, said = self.run_test_command(9.)
-        check(2500 < samples < 2800
+              " %dus, the reads %.1fus" % (samples, reads, period * 1e6,
+                                           said, fit * 1e6))
+        # A longer one: the reads tell that the sensor is wrong (by
+        # calculation, one of nine seconds in two thousand would not)
+        samples, reads, period, said, fit = self.run_test_command(12.)
+        check(3400 < samples < 3750
               and abs(period / self.period - 1.) < 0.005
               and said == extension_sim.SENSOR_PERIOD_US,
               "%d samples in %d reads, one every %.1fus (really %.1fus),"
@@ -120,7 +128,7 @@ class Tests(run_tool_offset_test.Tests):
               "status %s" % (status,))
         # A sensor with the later firmware tells its pace as a frequency
         ext.sensor_frequency_field = True
-        samples, reads, period, said = self.run_test_command(9.)
+        samples, reads, period, said, fit = self.run_test_command(12.)
         ext.sensor_frequency_field = False
         check(abs(period / self.period - 1.) < 0.005
               and said == extension_sim.SENSOR_PERIOD_US,
@@ -274,13 +282,15 @@ class Tests(run_tool_offset_test.Tests):
         api.gcode_ok("M104 S0")
         # The sweeps were compared with the motion as it was planned,
         # and the sample period is the real one, not what the sensor
-        # believes (see run_tool_offset_test.py for the median)
+        # believes.  (That of the last sweep, which has the longest stream
+        # behind it: the first ones may have been made again for a wrong
+        # period.)
         log = self.take_log()
         sweeps = re.findall(r"sweep \d+ along (\w) at .*samples every"
                             r" ([0-9.]+)s, (\w+) motion", log)
         check(len(sweeps) >= 2 and all([s[2] == "planned" for s in sweeps]),
               "sweeps %s" % (sweeps,))
-        fitted = sorted([float(s[1]) for s in sweeps])[len(sweeps) // 2]
+        fitted = float(sweeps[-1][1])
         check(abs(fitted / self.period - 1.) < 0.002,
               "sample periods %s, really %.6f" % (sweeps, self.period))
         x, y, height = self.nozzle()
