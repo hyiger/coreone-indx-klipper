@@ -223,6 +223,9 @@ class Tests(run_filament_test.Tests):
               and self.changer()['stats']['changes'] == changes
               and not machine.printed, "it moved: %s, %s"
               % (api.query("toolhead")['homed_axes'], self.changer()))
+        # (a print that ended with an error is put away by hand, before the
+        # next file can be loaded)
+        api.gcode_ok("SDCARD_RESET_FILE")
         api.gcode_ok("SET_FILAMENT TYPE=%s TOOL=%d" % (FILAMENT, tool))
         self.check_clean()
     # The whole print, as klippy runs it from the file
